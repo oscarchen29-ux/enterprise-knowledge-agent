@@ -3,6 +3,7 @@ import json
 import math
 import os
 import re
+import urllib.error
 import urllib.request
 
 DOCS_DIR = os.path.join(os.path.dirname(__file__), "docs")
@@ -478,7 +479,60 @@ TOOLS_SCHEMA = [
     },
 ]
 
+SCHOOL_API = os.environ.get("SCHOOL_API", "http://127.0.0.1:7000")
+CURRENT_STUDENT = os.environ.get("CURRENT_STUDENT_ID", "")
+
+
+def lookup_student_record() -> str:
+    """查目前登入學生在校務系統裡的資料。
+
+    這是 RQ1 的第三條路。缺資訊時,Agent 有三種取得方式:
+      search_documents      查法規 —— 慢,但不打擾使用者
+      lookup_student_record 查校務系統 —— 快且準確,但只有系統裡有的欄位
+      ask_clarification     問使用者 —— 快,但問太多次很煩
+
+    三者成本不同,而「缺資訊時該走哪一條」正是本研究要量測的決策問題。
+
+    學號不由模型指定,而是取自環境變數 CURRENT_STUDENT_ID —— 這對應真實部署:
+    學生透過學校 SSO 登入後,系統本來就知道他是誰,不需要也不應該讓模型自行指定
+    要查誰的資料(那等於讓任何人查任何人的資料)。
+
+    後端是 API/ 底下的模擬校務系統(FastAPI + SQLite,全部假資料)。
+    沒啟動時回傳明確的錯誤訊息,不要讓模型以為「查不到就是沒有」。
+    """
+    if not CURRENT_STUDENT:
+        return "校務系統查詢失敗:尚未設定登入學生(CURRENT_STUDENT_ID)。"
+    request = urllib.request.Request(
+        f"{SCHOOL_API}/students/me", headers={"X-Student-ID": CURRENT_STUDENT})
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            data = json.load(response)
+    except urllib.error.HTTPError as exc:
+        return f"校務系統查詢失敗:HTTP {exc.code}。這不代表查無此資料。"
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return f"校務系統查詢失敗:{exc}。這不代表查無此資料,請改用其他方式取得。"
+
+    lines = [f"{k}:{v}" for k, v in data.items() if v not in (None, "")]
+    return "【校務系統 學生基本資料】\n" + "\n".join(lines)
+
+
+TOOLS_SCHEMA.append({
+    "type": "function",
+    "function": {
+        "name": "lookup_student_record",
+        "description": (
+            "查詢目前登入學生在校務系統裡的基本資料,包含系所、年級、身分別"
+            "(一般生/低收入戶/中低收入戶等)、國籍、入學管道。"
+            "**學校已經有的資料請用這個工具查,不要去問使用者。**"
+            "查不到的欄位才用 ask_clarification 詢問。"
+        ),
+        "parameters": {"type": "object", "properties": {}},
+    },
+})
+
+
 TOOL_FUNCTIONS = {
+    "lookup_student_record": lambda **_: lookup_student_record(),
     "search_documents": search_documents,
     "ask_clarification": ask_clarification,
 }

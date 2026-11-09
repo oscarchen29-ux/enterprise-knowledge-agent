@@ -75,6 +75,12 @@ LAST_WAS_CLARIFICATION = False
 # stage 是 step0、step1…(agent 迴圈)或 verify(自我驗證)。每次 run_task 開頭清空。
 MODEL_CALLS = []
 
+# RQ1 要回答「資訊不足時模型選哪一條路」,所以必須知道它實際呼叫了哪些工具。
+# 原本只記 MODEL_CALLS(每次向模型送出的請求),工具呼叫只印在畫面上、沒有留下來,
+# 因此「模型未主動使用 lookup_student_record」目前只有兩個個案觀察,無法統計。
+# 這裡與 MODEL_CALLS 同樣在 run_task 開頭清空,一題一份。
+TOOL_CALLS = []
+
 
 def _generate(provider, messages, stage, tools=None):
     result = provider.generate(messages, tools=tools)
@@ -225,6 +231,13 @@ _HAS_ENTRY_YEAR = re.compile(r"大[一二三四]|[一二三四1234]\s*年級")
 _HAS_TRANSFER_KIND = re.compile(r"轉系|轉學|重考")
 _HAS_PROGRAM = re.compile(r"學士|大學部|大[一二三四]|碩士|博士|研究所|在職專班")
 
+# 在職專班要跟一般學制分開看,不能併進 _ASKS_PROGRAM。
+# _HAS_PROGRAM 只要看到「碩士」就算講過學制,但使用者說「我是碩士生」時,
+# 模型問「在職專班還是一般碩士班」是**該問的** —— 併進去會把該問的也擋掉。
+# 這條只在「問在職 vs 一般」且「使用者已經講明是哪一種」時才駁回。
+_ASKS_INSERVICE = re.compile(r"在職專班.{0,12}(一般|日間)|(一般|日間).{0,12}在職專班")
+_HAS_INSERVICE = re.compile(r"在職專班|日間部|一般生")
+
 
 def redundant_clarification(question: str, task: str) -> str | None:
     """模型想追問但其實不必問時,回傳駁回的理由;該問則回傳 None。
@@ -233,6 +246,8 @@ def redundant_clarification(question: str, task: str) -> str | None:
     """
     if _ASKS_TRANSFER_KIND.search(question) and _HAS_TRANSFER_KIND.search(task):
         return f"使用者已經在問題中說明了身分別({_HAS_TRANSFER_KIND.search(task).group()}生)。"
+    if _ASKS_INSERVICE.search(question) and _HAS_INSERVICE.search(task):
+        return f"使用者已經在問題中說明了學制({_HAS_INSERVICE.search(task).group()})。"
     if _ASKS_PROGRAM.search(question) and _HAS_PROGRAM.search(task):
         return f"使用者已經在問題中說明了學制({_HAS_PROGRAM.search(task).group()})。"
     if (_ASKS_ORIGIN_DEPT.search(question) and _ASKS_CREDIT_CAP.search(task)
@@ -255,6 +270,7 @@ def run_task(task: str, provider) -> str:
     global LAST_WAS_CLARIFICATION
     LAST_WAS_CLARIFICATION = False
     MODEL_CALLS.clear()
+    TOOL_CALLS.clear()
 
     question = needs_clarification(task)
     if question:
@@ -332,6 +348,7 @@ def run_task(task: str, provider) -> str:
 
         for call in tool_calls:
             print(f"[step {step}] 呼叫工具 {call['name']}({call['arguments']})")
+            TOOL_CALLS.append({"step": step, "name": call["name"], "arguments": call["arguments"]})
             fn = TOOL_FUNCTIONS.get(call["name"])
             try:
                 if fn is None:
