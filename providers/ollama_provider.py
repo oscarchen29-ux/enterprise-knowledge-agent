@@ -1,4 +1,5 @@
 import json
+import os
 import time
 import urllib.error
 import urllib.request
@@ -30,16 +31,26 @@ class OllamaProvider(LLMProvider):
     def __init__(self, model: str = "qwen2.5:7b",
                  base_url: str = "http://localhost:11434",
                  num_ctx: int = DEFAULT_NUM_CTX,
-                 think: bool | None = None):
+                 think: bool | None = None,
+                 options: dict | None = None):
         self.model = model
         self.base_url = base_url.rstrip("/").removesuffix("/v1")
         self.num_ctx = num_ctx
+        # 額外的取樣參數(temperature、seed…),原樣併入請求的 options。
+        # 預設不送,行為與原本相同。需要結果可重現的量測(例如模型同時扮演
+        # 醫師與病人的模擬對話)才會設 temperature=0 與固定的 seed。
+        self.options = dict(options or {})
         # 思考型模型(例如 gemma4:31b)預設會先產生一段推理再回答。這段推理這裡從來
         # 不讀,時間卻照花:實測 agent 第一步,思考開著 29.4 秒、產生 176 個 token,
         # think=False 只要 6.7 秒、25 個 token(各跑一次)。
         # None 表示不送這個欄位、維持 Ollama 預設行為。不支援思考的模型(qwen2.5:7b)
         # 收到 False 不會報錯。關掉思考會不會讓答案變差還沒評估過,所以預設不改。
         self.think = think
+        # 模型在共用的機器(實驗室的 Jetson)上要一直載著:請求沒帶 keep_alive 時,Ollama 用預設的 5 分鐘,
+        # 兩次測試隔超過 5 分鐘模型就被卸載,下一次第一句要重新載入 200 多秒。
+        # 設 OLLAMA_KEEP_ALIVE=-1 就每次都帶上(-1 = 不卸載);沒設就不送,行為和原本相同。
+        keep = os.environ.get("OLLAMA_KEEP_ALIVE", "").strip()
+        self.keep_alive = (int(keep) if keep.lstrip("-").isdigit() else keep) if keep else None
 
     @staticmethod
     def _to_native(messages: list[dict]) -> list[dict]:
@@ -125,12 +136,14 @@ class OllamaProvider(LLMProvider):
             "model": self.model,
             "messages": self._to_native(messages),
             "stream": False,
-            "options": {"num_ctx": self.num_ctx},
+            "options": {**self.options, "num_ctx": self.num_ctx},
         }
         if tools:
             payload["tools"] = tools
         if self.think is not None:
             payload["think"] = self.think
+        if self.keep_alive is not None:
+            payload["keep_alive"] = self.keep_alive
 
         result = self._post(payload)
 

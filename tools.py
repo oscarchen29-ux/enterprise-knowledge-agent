@@ -6,7 +6,12 @@ import re
 import urllib.error
 import urllib.request
 
-DOCS_DIR = os.path.join(os.path.dirname(__file__), "docs")
+# 知識庫與索引的位置。預設是校務知識庫(docs/、index/);設定環境變數 KB_DIR
+# 可以換成另一套知識庫,例如 KB_DIR=drug_kb 就讀 drug_kb/docs/、寫讀 drug_kb/index/。
+# 兩套的索引分開存放,互不覆蓋。
+_KB_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.environ.get("KB_DIR", ""))
+DOCS_DIR = os.path.join(_KB_ROOT, "docs")
+INDEX_DIR = os.path.join(_KB_ROOT, "index")
 
 # 切塊大小。太小會把一條法規切散、答案讀不完整;太大則退回原本「長文件塞爆 context」
 # 的問題。600 字約可容納一到兩條完整條文,實測是可用的折衷。
@@ -133,7 +138,7 @@ def _load_index():
     if _INDEX is not None:
         return _INDEX
 
-    directory = os.path.join(os.path.dirname(__file__), "index")
+    directory = INDEX_DIR
     vectors_path = os.path.join(directory, "embeddings.npy")
     meta_path = os.path.join(directory, "meta.json")
 
@@ -196,7 +201,7 @@ def _load_m3_index():
     if os.environ.get("RETRIEVAL", "").lower() == "rrf":
         _M3_INDEX = False      # 明確要求舊方式,不算異常,不印警告
         return _M3_INDEX
-    directory = os.path.join(os.path.dirname(__file__), "index")
+    directory = INDEX_DIR
     paths = [os.path.join(directory, name) for name in ("m3_dense.npy", "m3_sparse.json", "m3_meta.json")]
     if not all(os.path.exists(p) for p in paths):
         _M3_INDEX = unavailable("索引不存在,執行 python scripts/build_m3_index.py")

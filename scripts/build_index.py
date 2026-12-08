@@ -28,9 +28,8 @@ sys.path.insert(0, ROOT)
 
 import numpy as np  # noqa: E402
 
-from tools import _load_chunks, chunk_fingerprint  # noqa: E402
+from tools import INDEX_DIR, _load_chunks, chunk_fingerprint  # noqa: E402
 
-INDEX_DIR = os.path.join(ROOT, "index")
 EMBED_MODEL = "bge-m3"
 BATCH = 16          # 太大在 8GB 顯卡上容易失敗,16 是實測穩定的值
 OLLAMA = "http://localhost:11434"

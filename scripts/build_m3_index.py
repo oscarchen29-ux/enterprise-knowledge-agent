@@ -35,9 +35,8 @@ sys.path.insert(0, ROOT)
 
 import numpy as np  # noqa: E402
 
-from tools import M3_MODEL, _load_chunks, chunk_fingerprint, m3_encoder  # noqa: E402
+from tools import INDEX_DIR, M3_MODEL, _load_chunks, chunk_fingerprint, m3_encoder  # noqa: E402
 
-INDEX_DIR = os.path.join(ROOT, "index")
 
 
 def main():
