@@ -32,3 +32,14 @@ assets_attention.png
 assets_flow.png
 assets_demo_success.png
 assets_demo_failure.png
+
+# 臉部動作試驗版的模型檔(MediaPipe,Apache-2.0,約 3.7 MB)。下載網址寫在 face/face_probe.py 開頭,不放進 repo。
+face/models/
+
+# 用藥知識庫的仿單:1.1 萬個檔、文字檔約 216 MB,不放進 repo,用兩支腳本重建(見 drug_kb/README.md)。
+# 逐檔的下載紀錄 inserts_raw/fetch_log.tsv(網址、時間、SHA-256)保留在 repo 裡,出處可查。
+drug_kb/inserts/
+drug_kb/source/inserts_raw/*.html.gz
+
+# 用藥助理測試的主控台輸出:內容與同一次的 jsonl 相同(jsonl 才是紀錄),且含本機路徑。
+benchmark/runs/*_console.log
