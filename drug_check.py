@@ -49,7 +49,8 @@ CHECK_SYSTEM = (
     "- overstated:原文只寫了事實或可能性,回答講成一定、絕對、完全不行"
     "(例如原文「可能引起嗜睡」,回答「一定會想睡」)。\n"
     "- not_in_text:這句在講藥品的內容,但下面的原文找不到這件事。\n"
-    "- skip:不是在講藥品的內容(打招呼、請使用者詢問醫師或藥師、說明資料來源)。\n"
+    "- skip:不是在講藥品的內容(打招呼、請使用者詢問醫師或藥師、說明資料來源、問使用者剛才的說明有沒有聽懂、"
+    "要不要再說明一次)。問句或提議裡帶了藥品內容(劑量、可不可以、會不會怎樣),照那個內容判斷,不算 skip。\n"
     "\n"
     "只輸出 JSON,格式:\n"
     '{"results": [{"n": 1, "verdict": "supported"}, '
@@ -174,6 +175,73 @@ QUANTITY = re.compile(r"\d|[〇零一二兩三四五六七八九十百千萬半�
 
 def has_quantity(sentence: str) -> bool:
     return bool(QUANTITY.search(unicodedata.normalize("NFKC", sentence or "")))
+
+
+# 藥名後面緊接的劑型、含量(「除癲達300毫克」「除癲達膜衣錠 300 mg」)是在說哪一個藥,不是劑量
+_PRODUCT_TAIL = (r"\s*(?:(?:加強|長效|持續性藥效|緩釋|膜衣|糖衣|口服|軟)?(?:錠劑?|膠囊劑?|懸浮液|液|糖漿|顆粒))?"
+                 r"\s*\d+(?:\.\d+)?(?:\s*/\s*\d+(?:\.\d+)?)*\s*(?:mg|毫克|公絲|mcg|μg|微克|g|公克|ml|毫升|%)")
+
+
+_STRENGTH_UNIT = r"mg|毫克|公絲|mcg|μg|微克|g|公克|ml|毫升|%"
+_STRENGTH = re.compile(r"\d+(?:\.\d+)?\s*(?:" + _STRENGTH_UNIT + r")?(?:\s*/\s*\d+(?:\.\d+)?\s*(?:" + _STRENGTH_UNIT + r")?)*",
+                       re.I)
+_UNIT_NAME = {"mg": "mg", "毫克": "mg", "公絲": "mg", "mcg": "mcg", "μg": "mcg", "微克": "mcg", "g": "g", "公克": "g",
+              "ml": "ml", "毫升": "ml", "%": "%"}
+# 句子裡有講到怎麼吃、吃多少(「每天最多只能吃除癲達300毫克就好」「每天早上起床後,吃除癲達300毫克」):
+# 藥名後面的含量可能是在說吃多少,不是在說哪一個藥,不拿掉(第七輪審查)
+_DOSE_TALK = re.compile(r"每次|每天|每日|一天|一日|(?<!說明|再說|再講)一次|每餐|三餐|早上|中午|晚上|睡前|飯前|飯後|空腹|起床"
+                        r"|最多|最少|至少|只能|只可以?|只要|只需|頂多|超過|上限|就好|就可以|就夠|即可|以內|以下|以上|為限|左右")
+# 仿單的第幾節(「這是說明書第5節寫的」)
+_SECTION_REF = re.compile(r"第\d+(?:\.\d+)*[節章項]|(?<![\d.])\d+(?:\.\d+)+節")
+_ROWS = None
+
+
+def _strength_key(text: str) -> str:
+    """「300 毫克」「300mg」-> 300mg;「5毫克/160毫克」「5/160 mg」-> 5/160mg;「6%」-> 6%。"""
+    units = re.findall(_STRENGTH_UNIT, text, flags=re.I)
+    return "/".join(re.findall(r"\d+(?:\.\d+)?", text)) + (_UNIT_NAME.get(units[-1].lower(), "") if units else "")
+
+
+def _licence_row(licence: str) -> dict:
+    global _ROWS
+    if _ROWS is None:
+        _ROWS = {row["許可證字號"]: row for row in drug_tools._load()[0]}
+    return _ROWS.get(licence) or {}
+
+
+def _licence_strengths(licence: str) -> set:
+    """許可證品名(中文、英文)裡寫的含量,寫法統一(_strength_key)。"""
+    row = _licence_row(licence)
+    return {_strength_key(m.group(0)) for name in (row.get("中文品名"), row.get("英文品名"))
+            for m in _STRENGTH.finditer(unicodedata.normalize("NFKC", name or ""))
+            if re.search(_STRENGTH_UNIT, m.group(0), flags=re.I)}
+
+
+def _skip_has_quantity(sentence: str, products=()) -> bool:
+    """校對說「不是在講藥」(skip)的句子裡有沒有數字(skip_numbers 用)。這一輪讀的那張許可證(products)的完整品名、
+    藥名後面接的它自己的含量,不算:「服用除癲達300毫克期間如有任何疑問,請詢問醫師或藥師。」「我重新查了除癲達300毫克的說明書。」
+    「如果對普拿疼肌立12小時鎮痛乳膠還有疑問,請詢問藥師。」是請使用者問醫師、說明資料來源,以前被當成原文沒寫的數字擋下
+    (2026-12-11 第六輪審查);仿單的第幾節(「這是說明書第5節寫的」)也不算(第七輪審查)。
+    別的含量(讀的是 300 毫克,句子寫「除癲達600毫克」)、同樣的數字別的單位(「除癲達300毫升」、讀的是 6% 的藥水,
+    句子寫「6毫升」)、句子在講怎麼吃(「每天最多只能吃除癲達300毫克就好」)照樣算數字(第七輪審查:以前只用 lookup 比,
+    lookup 只看數字不看單位)。"""
+    text = drug_tools._norm(sentence)
+    products = set(products or ())
+    if products and not _DOSE_TALK.search(text):
+        # 完整的品名(「普拿疼肌立12小時鎮痛乳膠」「金舒胃得腸溶膜衣錠20毫克」):品名裡的數字不是劑量
+        names = {name for licence in products for name in (drug_tools._without_maker(_licence_row(licence).get("中文品名")),
+                                                            drug_tools._clean(_licence_row(licence).get("中文品名"))) if name}
+        for name in sorted(names, key=len, reverse=True):
+            text = text.replace(name, "藥品")
+        # 藥名後面接劑型、含量(「除癲達300毫克」):含量(數字和單位)要是那張許可證自己的
+        for name in sorted(drug_tools.mentioned(text), key=len, reverse=True):
+            def label(match, name=name):
+                info = drug_tools.lookup(match.group(0))
+                strength = _strength_key(_STRENGTH.search(match.group(0)[len(name):]).group(0))
+                own = [licence for licence in set(info["licences"]) & products if strength in _licence_strengths(licence)]
+                return "藥品" if info["kind"] == "read" and own else match.group(0)
+            text = re.sub(re.escape(name) + _PRODUCT_TAIL, label, text, flags=re.I)
+    return has_quantity(_SECTION_REF.sub("某節", text))
 
 
 MIN_PIECE = 4      # 照抄的原文(用「…」分開的每一段)至少要有一段這麼多字
@@ -631,7 +699,8 @@ def locate_all(quotes: list[str], passages: str) -> str | None:
     return None if parts is None else "…".join(parts)
 
 
-def check_answer(provider, question: str, passages, answer: str, earlier=(), strict: bool = False) -> dict:
+def check_answer(provider, question: str, passages, answer: str, earlier=(), strict: bool = False,
+                 skip_numbers: bool = False, products=()) -> dict:
     """passages:這一輪讀到的仿單原文,一段一段的 list(或已經接好的一個字串)。
     earlier:前幾輪讀過的同一個藥的原文(模型在對話裡也看得到,回答可以照它寫)。平常不給校對看
     (每次比對都多幾千字,Jetson 上多十幾秒);第一次比對有判「原文沒寫」的句子時,
@@ -700,7 +769,9 @@ def check_answer(provider, question: str, passages, answer: str, earlier=(), str
                     report["unsupported"].append({**entry, "verdict": item["verdict"]})
                 continue
             report[item["verdict"]].append({**entry, "quote": "…".join(found), "quote_parts": found})
-        elif item["verdict"] == "not_in_text":
+        elif item["verdict"] == "not_in_text" or (item["verdict"] == "skip" and skip_numbers and _skip_has_quantity(entry["sentence"], products)):
+            # strict:句子裡有數字、校對卻說「不是在講藥」(「要不要我再說明一次為什麼一天最多可以吃 8 顆?」):
+            # 當成原文沒寫(2026-12-11 第三輪審查)
             report["not_in_text"].append(entry)
             # 給校對看的原文有截掉時不擋:它說原文沒寫,可能只是沒給它看到(strict 照樣擋:回答本來就不是照原文寫的)
             if strict or (blocks and not report["truncated"]):
@@ -710,7 +781,7 @@ def check_answer(provider, question: str, passages, answer: str, earlier=(), str
     # 第一次給校對看的有截掉時不再問:這一輪的原文就沒給完整,帶上前幾輪的只會截得更多
     # (strict 時照樣問:每一句都要有根據,前幾輪讀過的也算)
     if report["not_in_text"] and extra and (strict or not report["truncated"]):
-        _recheck(provider, question, parts, extra, report, strict)
+        _recheck(provider, question, parts, extra, report, strict, skip_numbers, products)
     return report
 
 
@@ -771,7 +842,7 @@ def _chunks(texts: list[str], size: int) -> list[str]:
 
 
 def _recheck(provider, question: str, parts: list[str], extra: list[str], report: dict,
-             strict: bool = False) -> None:
+             strict: bool = False, skip_numbers: bool = False, products=()) -> None:
     """第一次比對判「原文沒寫」的句子,帶著前幾輪讀過的原文再問:回答可以照前幾輪讀到的寫,
     而前幾輪讀到的也可能和回答相反(這一輪沒讀那一節,第一次比對看不出來)。
     給校對看的是整個回答、照原本的編號(只給那幾句,會少了上一行「7到14歲的小孩:」這種前提),
@@ -824,7 +895,9 @@ def _recheck(provider, question: str, parts: list[str], extra: list[str], report
         for n, item in sorted(picked.items()):
             verdict = item["verdict"]
             info["verdicts"][n].append(verdict)
-            if verdict in ("supported", "skip"):
+            # strict:有數字的句子再問還是說「不是在講藥」(skip),和第一次比對一樣不放行(2026-12-11 第四輪審查:
+            # 前幾輪讀過同一個藥時,「要不要我再說明一次為什麼一天最多可以吃 8 顆?」在這裡被當成相符放行)
+            if verdict == "supported" or (verdict == "skip" and not (skip_numbers and _skip_has_quantity(targets[n]["sentence"], products))):
                 decided[n] = ("cleared", item, None)
             elif verdict in ("contradicted", "overstated"):
                 found = locate_parts(item["quotes"], full, near=_near(report["sentences"], n, full))

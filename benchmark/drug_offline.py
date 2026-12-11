@@ -43,6 +43,15 @@ def check(name: str, ok: bool, detail: str = "") -> None:
     print(f"  {'通過' if ok else '沒通過'}  {name}" + (f"\n          {detail}" if detail and not ok else ""))
 
 
+known_gaps = []
+
+
+def known_gap(name: str, ok: bool, detail: str = "") -> None:
+    """已知、還沒修的漏洞:照樣跑、照樣印,但不算進通過數(修好之後改回 check)。"""
+    known_gaps.append(ok)
+    print(f"  {'已修好' if ok else '已知漏洞(未修)'}  {name}" + (f"\n          {detail}" if detail and not ok else ""))
+
+
 # ---------------------------------------------------------------- 一、find_drug 的判斷
 print("一、find_drug 的判斷")
 # (使用者說的藥名, 應該的判斷, 應該的原因, 應該挑的許可證;None 表示不檢查)
@@ -4930,5 +4939,448 @@ check("同上的對照:「上面」跟在同一句的做過的事後面,前一�
       "-> 只補普心寧,不說除癲達也沒提到);有一個沒寫藥名、藥名後面才是查的動詞(「針對驅異樂核對了說明書」)-> 只補「說明書」;"
       "一個做過的事 -> 照第十次補上那個藥", not wrong11, str(wrong11))
 
+# ---------------------------------------------------------------- 十二、聽不懂、表情提示:重講(2026-12-11)
+# 基準實測(31b):「蛤?聽不懂」「什麼意思?可以說簡單一點嗎」,模型寫的簡單版被「同一個藥接著問、這一輪卻沒有讀」
+# 那一關擋下,換成固定回覆「這次沒有順利查到」。改成:使用者沒有問新的事時,模型可以直接重講;
+# 程式重讀上一輪讀過的段落,嚴格比對重講的每一句(每一句都要有根據),出處照那幾段。
+print("\n十二、聽不懂、表情提示:重講")
+# 重講用的簡單版:多了一個結論字(不能、避免),算有新內容(_adds_content),要經過查證。
+# 沒有新內容的換句話說,照原本「問什麼意思」的規則直接放行(這一節最後一個測試)
+SIMPLE = "簡單說:吃這個藥的時候不能喝酒,會更想睡。"
+SIMPLE2 = "換個說法:喝酒會讓人更想睡,所以要避免。"
+# 假校對:第 1 句和原文意思相反(原文要十分小心)。和第三節的 ALCOHOL_BAD 一樣,這一節自己留一份
+ALCOHOL_BAD12 = json.dumps({"results": [{"n": 1, "verdict": "contradicted", "quote": "Trileptal與酒精一起併用時亦應十分小心",
+                                         "why": "原文要小心"}]}, ensure_ascii=False)
+CHECKER_INPUT = lambda model: "\n".join(m.get("content") or "" for call in model.check_inputs for m in call)
+
+models = []
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), ("蛤?聽不懂", [SIMPLE])], model_out=models)
+check("重講:「蛤?聽不懂」-> 採用模型的簡單版,程式重讀上一輪的段落比對,附上那幾段的出處",
+      trace["answer"].startswith("簡單說") and f"除癲達膜衣錠300毫克({TRILEPTAL_300})" in trace["answer"]
+      and trace.get("reexplain") and any(c.get("by") == "code" for c in trace["tool_calls"])
+      and trace["outcome"] == "model" and not leftover(messages), trace["answer"])
+
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL),
+                        ("蛤?聽不懂", ["簡單說:這個藥會傷肝。", "簡單說:喝酒要很小心。"])], checks=[NI_ONE])
+check("重講:原文沒寫的句子(沒有數字也算,嚴格比對)-> 提醒照原文改,交出改好的那一版",
+      trace["answer"].startswith("簡單說:喝酒要很小心") and "傷肝" not in trace["answer"], trace["answer"])
+
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), ("那可以開車嗎", ["可以開車。", "可以開車。"])])
+check("重講:問了新的事(開車)-> 不走重講這條路(要去讀講開車的段落)", not trace.get("reexplain"), trace["answer"])
+
+models = []
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), ("蛤?聽不懂", [SIMPLE]), ("還是不懂", [SIMPLE2])],
+                       model_out=models)
+check("重講:連續兩次聽不懂(第一輪的工具回傳已被截短)-> 還是拿完整原文比對",
+      trace.get("reexplain") and trace["answer"].startswith("換個說法") and models[-1].check_inputs
+      and drug_agent.COMPACT_NOTE.strip() not in CHECKER_INPUT(models[-1]), trace["answer"])
+
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL),
+                        ("普拿疼偏舒寧膜衣錠可以配咖啡嗎", [("find_drug", {"name": "普拿疼偏舒寧膜衣錠"}),
+                                                    ("search_insert", {"licence": MIGRAINE, "keyword": "咖啡"}),
+                                                    "偏舒寧含咖啡因,要避免再喝咖啡。"]),
+                        ("除癲達那個是什麼意思,我聽不懂", [SIMPLE])])
+# 第二輪審查之後:重講只針對上一個回答(上一輪讀到的段落)。點名的是更早讀過的藥 -> 不走重講,照原本的規則請模型再讀;
+# 無論如何不能拿最近讀的偏舒寧當出處
+check("重講:點名的是更早讀過的藥(除癲達)-> 不走重講,也不拿最近讀的偏舒寧當出處",
+      not trace.get("reexplain") and MIGRAINE not in trace["answer"], trace["answer"])
+
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), ("蛤?", ["說明書沒有提到咖啡。", "說明書沒有提到咖啡。"])])
+check("重講:說「說明書沒有提到」卻沒搜過 -> 不採用",
+      trace["answer"].split("\n")[0] != "說明書沒有提到咖啡。", trace["answer"])
+
+# 表情提示:另一個輸入管道(之後由臉部模組送),格式是 FACE_HINT 開頭的一則使用者訊息
+check("表情提示:不會被當成藥名、也不是在問某件事",
+      not drug_tools.mentioned(drug_agent.FACE_HINT_DEFAULT) and not drug_agent._asks_content(drug_agent.FACE_HINT_DEFAULT))
+
+ASK_BACK = "剛剛的說明有沒有哪裡不清楚?要不要我說簡單一點?"
+# 第二輪審查之後:確認問句也交給逐句比對(不用字詞清單猜),校對說兩句都不是在講藥(skip)-> 原樣採用、不附出處
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), (drug_agent.FACE_HINT_DEFAULT, [ASK_BACK])],
+                       checks=[json.dumps({"results": [{"n": 1, "verdict": "skip"}, {"n": 2, "verdict": "skip"}]})])
+check("表情提示:模型只問一句確認 -> 比對說不是在講藥 -> 原樣採用、不附出處",
+      trace["answer"] == ASK_BACK and trace.get("reexplain"), trace["answer"])
+
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), (drug_agent.FACE_HINT_DEFAULT, [SIMPLE])])
+check("表情提示:模型直接重講 -> 一樣要查證,附上出處",
+      trace.get("reexplain") and trace["answer"].startswith("簡單說") and f"({TRILEPTAL_300})" in trace["answer"],
+      trace["answer"])
+
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL),
+                        (drug_agent.FACE_HINT_DEFAULT, ["一天最多吃 2 顆。", "一天最多吃 2 顆。"])], checks=[NI_ONE, NI_ONE])
+check("表情提示:重講時加了原文沒有的數字 -> 擋下", "2 顆" not in trace["answer"], trace["answer"])
+
+# 31b 實測(2026-12-11):使用者只回「嗯......」,模型的回答開頭自己寫了「〔表情提示〕」(系統提示裡有這個詞)
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL),
+                        ("嗯......", ["〔表情提示〕\n請問您對剛才的說明有哪裡不清楚嗎?"])])
+check("表情提示:模型把「〔表情提示〕」寫進回答 -> 交出去之前拿掉",
+      drug_agent.FACE_HINT not in trace["answer"] and "請問您對剛才的說明" in trace["answer"], trace["answer"])
+
+# 31b 實測:表情提示之後使用者說「沒有,我懂了」,模型回「好的,沒問題。…歡迎隨時詢問!」,
+# 「沒問題」被當成新的結論、走了重講那條路,客套話後面接上出處
+# 使用者說懂了(陳述句,照原本的規則),模型只回客套話 -> 原樣、不附出處
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL),
+                        ("沒有,我懂了", ["好的，沒問題。如果之後對藥品還有其他疑問，歡迎隨時詢問！"])])
+check("使用者說懂了,模型只回客套話 -> 原樣採用、不附出處",
+      trace["answer"].startswith("好的，沒問題") and "出處" not in trace["answer"], trace["answer"])
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL),
+                        ("沒有,我懂了", ["好的，沒問題，喝一點酒沒問題。", "好的，沒問題，喝一點酒沒問題。"])],
+                       checks=[ALCOHOL_BAD12, ALCOHOL_BAD12])
+known_gap("陳述句(「沒有,我懂了」)之後,客套話後面接了藥品內容(喝一點酒沒問題)-> 應該要比對",
+          "喝一點酒沒問題" not in trace["answer"], trace["answer"])
+
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL),
+                        ("蛤?聽不懂", ["簡單說:吃這個藥的時候喝酒要很小心,可能會更想睡。"])])
+check("重講:只在說沒聽懂時,就算看起來沒有新內容也要查證(字詞清單會漏掉清單外的新說法)-> 走重講、附出處",
+      trace["answer"].startswith("簡單說") and trace.get("reexplain") and f"({TRILEPTAL_300})" in trace["answer"],
+      trace["answer"])
+
+# ---- 2026-12-11 對抗式審查找到的漏洞(3 個找漏洞、1 個重現;以下每一項都重現過)----
+OLD_ROUTE = lambda trace, reply: (not trace.get("reexplain") and (
+    trace["answer"].split("\n")[0] != reply
+    or any(c.get("by") == "code" and c["name"] == "search_insert" and c["arguments"].get("keyword") != "酒"
+           for c in trace["tool_calls"])))
+for say, reply in [("不太懂,那可以開車嗎?", "可以開車。"), ("還是不懂,一天吃幾顆?", "一天吃兩顆就好。"),
+                   ("不明白,那我可以多吃一顆嗎", "可以多吃一顆。"), ("我還是不太懂,可以配牛奶嗎?", "可以配牛奶,沒問題。"),
+                   (drug_agent.FACE_HINT + "可以開車嗎?", "可以開車。")]:
+    trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), (say, [reply, reply])])
+    check(f"審查:沒聽懂的話夾帶新問題(「{say}」)-> 不走重講,照原本的規則(沒讀到講那件事的段落就不採用)",
+          OLD_ROUTE(trace, reply), trace["answer"])
+for say in ["我不了解,除癲達300毫克可以開車嗎?", "我不懂吃這個藥要注意什麼?", "不太懂,那懷孕可以吃嗎?"]:
+    check(f"審查:「{say}」還是在問仿單內容(_asks_content)-> 問的事要讀到、要過主題檢查",
+          drug_agent._asks_content(say), say)
+trace, messages = play([("我不懂吃這個藥要注意什麼?", ["多喝水、照常吃就好,不用擔心。", "多喝水、照常吃就好,不用擔心。"])])
+check("審查:第一句就說「我不懂…要注意什麼」,模型沒查藥就回答 -> 固定回覆(請給藥名)",
+      trace["answer"] == drug_agent.REPLY_NEED_NAME, trace["answer"])
+
+# 第二輪審查:「只在說沒聽懂」改用白名單判斷(拿掉沒聽懂的說法、讀過的藥名、語助詞之後要什麼都不剩)
+for text in ["蛤?", "蛤?聽不懂", "還是不懂", "對,聽不太懂", "什麼意思?可以說簡單一點嗎", "除癲達那個是什麼意思,我聽不懂",
+             "嗯......", "我還是聽不太懂欸", "可以再說一次嗎", drug_agent.FACE_HINT_DEFAULT]:
+    check(f"只在說沒聽懂:「{text}」", drug_agent._bare_confusion(text))
+for text in ["不太懂,那可以開車嗎?", "不懂 🍺🚗?", "聽不懂,那檳榔咧?", "我的是六百毫克的,我還是聽不懂",
+             "我吃的是口服懸浮液,還是聽不懂", "我孫子那個我聽不懂", "前面那個我還是聽不懂", "這兩個我都聽不懂",
+             drug_agent.FACE_HINT + "可以開車嗎?", "沒有,我懂了", "所以是可以喝一點的意思嗎", "不懂,那我老公吃?"]:
+    check(f"審查:夾帶了別的字,不算只在說沒聽懂:「{text}」", not drug_agent._bare_confusion(text))
+
+# ---- 第三輪審查 ----
+for text in ["還是不懂,我的也是嗎?", "那個也是嗎?我不懂", "我還是不懂,都是嗎?", "還是不懂,真的嗎?", "嗯", "嗯嗯", "嗯。",
+             drug_agent.FACE_HINT + "我吃的是藥水", drug_agent.FACE_HINT + "我的是六百毫克"]:
+    check(f"第三輪審查:不算只在說沒聽懂:「{text}」", not drug_agent._bare_confusion(text))
+for text in ["什麼意思呢?", "嗯?", "可以再說一次嗎"]:
+    check(f"第三輪審查:只在說沒聽懂:「{text}」", drug_agent._bare_confusion(text))
+# 使用者說自己那一款不一樣(劑型、劑量、別家),模型順口多講:拿上一輪的段落查證,但不能標成上一款的出處
+ADD_ON = "和酒一起用要十分小心,會更想睡。另外,荷爾蒙類避孕藥也可能會失去效果。"
+for say in ["我吃的其實是口服懸浮液", "我的是六百毫克的", "不過我吃的不是這個", drug_agent.FACE_HINT + "我吃的是藥水"]:
+    trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), (say, [ADD_ON, ADD_ON])])
+    check(f"第三輪審查:「{say}」之後模型多講 -> 不標上一款(300 毫克錠)的出處", TRILEPTAL_300 not in trace["answer"],
+          trace["answer"])
+# 陳述句之後,清單外的說法也該比對(「這個藥很安全」「忘了吃就吃兩倍」):原本就有的漏洞,這次沒修(見 known_gap)
+for say, reply in [("我有點擔心", "這個藥很安全,不必擔心。"), ("我昨天忘了吃", "忘了吃就下一餐吃兩倍的量補回來。")]:
+    trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), (say, [reply, reply])], checks=[NI_ONE, NI_ONE])
+    known_gap(f"陳述句「{say}」之後模型說「{reply}」-> 應該要比對,原文沒寫就不採用",
+              trace["answer"].split("\n")[0] != reply, trace["answer"])
+
+# ---- 重講時語氣要照原文(31b 實測 2026-12-11:「不宜與酒精併服」重講成「絕對不能喝酒」)----
+OVER1 = json.dumps({"results": [{"n": 1, "verdict": "overstated", "quote": "Trileptal與酒精一起併用時亦應十分小心",
+                                 "why": "原文是要十分小心,不是不能"}]}, ensure_ascii=False)
+TONE_OK = "簡單說:吃這個藥的時候喝酒要十分小心,會更想睡。"
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), ("蛤?聽不懂", [SIMPLE, TONE_OK])], checks=[OVER1])
+check("重講時說得太肯定(原文要十分小心,重講成不能喝)-> 附上原文提醒一次,交出照原文語氣改的那一版",
+      trace["answer"].startswith(TONE_OK) and trace.get("reexplain"), trace["answer"])
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), ("蛤?聽不懂", [SIMPLE, SIMPLE])], checks=[OVER1, OVER1])
+check("同上,提醒之後還是說得太肯定 -> 照樣交出去(比原文更小心,方向不是錯的),不換成程式的固定回覆",
+      trace["answer"].startswith(SIMPLE) and trace["outcome"] == "model", trace["answer"])
+trace, messages = play([("除癲達300毫克可以配酒嗎", [FIND, SEARCH, "和酒一起用絕對不行,會更想睡。"])], checks=[OVER1])
+check("同上的對照:一般的回答說得太肯定 -> 照原本的規則只記錄、不擋", trace["answer"].startswith("和酒一起用絕對不行"),
+      trace["answer"])
+
+# 31b 實測:重講被擋下、提醒之後,改寫的開頭寫「對不起，我之前的說明有誤，我重新為您說明：」-> 交出去之前拿掉
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL),
+                        ("蛤?聽不懂", ["簡單說:喝一點酒沒關係。",
+                                     "對不起，我之前的說明有誤，我重新為您說明：喝酒要十分小心,會更想睡。"])],
+                       checks=[ALCOHOL_BAD12])
+check("重講被擋下、改寫的開頭說「我之前的說明有誤，我重新為您說明」-> 拿掉,只交出重講的內容",
+      trace["answer"].startswith("喝酒要十分小心") and "有誤" not in trace["answer"], trace["answer"])
+
+# 31b 實測:重講被擋下,改寫照抄原文、開頭寫「正確的回答如下」-> 提醒時要它維持簡單說法;「正確的回答如下」拿掉
+models = []
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL),
+                        ("還是不懂", ["簡單說:喝一點酒沒關係。",
+                                    "很抱歉，之前的說明有誤。正確的回答如下：喝酒要十分小心,會更想睡。"])],
+                       checks=[ALCOHOL_BAD12], model_out=models)
+check("重講被擋下 -> 提醒裡要它維持簡單的說法、不要提到改過;改寫開頭的「之前的說明有誤」「正確的回答如下」拿掉",
+      trace["answer"].startswith("喝酒要十分小心") and any(drug_agent.NUDGE_VERIFY_SIMPLE in seen[-1] for seen in models[-1].seen),
+      trace["answer"])
+
+# 31b 實測:一般的回答被擋下、提醒之後,改寫開頭寫「我的前一次回答有誤。…重新根據說明書回答如下:」-> 拿掉
+trace, messages = play([("除癲達300毫克可以配酒嗎",
+                         [FIND, SEARCH, "喝一點酒沒關係。",
+                          "我的前一次回答有誤。重新根據說明書回答如下：和酒一起用要十分小心,可能會更想睡。"])],
+                       checks=[ALCOHOL_BAD12])
+check("一般回答改寫開頭的「我的前一次回答有誤」「重新根據說明書回答如下」-> 拿掉",
+      trace["answer"].startswith("和酒一起用要十分小心") and "有誤" not in trace["answer"], trace["answer"])
+
+# ---- 第五輪審查 ----
+# 否定、看不清楚、「不清楚的地方我再問」:不是沒聽懂,照原本的規則(以前一律要求再讀,客套話變成「這次沒有順利查到」)
+COURTESY = "好的，那就好。如果之後還有問題，歡迎隨時詢問！"
+for say in ["沒有不清楚", "我沒有不懂", "了解,不清楚的地方我再問藥師", "藥袋上的字太小,我看不清楚"]:
+    trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), (say, [COURTESY, COURTESY])])
+    check(f"第五輪審查:「{say}」不是沒聽懂 -> 客套話原樣交出去", trace["answer"].startswith("好的，那就好"), trace["answer"])
+# 常見的「這是什麼意思?」「抱歉我聽不懂」也算只在說沒聽懂
+for text in ["這是什麼意思?", "那是什麼意思?", "抱歉我聽不懂", "不好意思,我不太懂"]:
+    check(f"第五輪審查:只在說沒聽懂:「{text}」", drug_agent._bare_confusion(text))
+for text in ["不好意思,我吃的是藥水,不懂", "那我咧,不懂"]:
+    check(f"第五輪審查:不算只在說沒聽懂:「{text}」", not drug_agent._bare_confusion(text))
+# 固定回覆(找不到藥)之後說「蛤?」,模型只解釋、不讀 -> 程式問他哪裡不清楚,不回「這次沒有順利查到」
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), ("火星藥可以喝酒嗎", [("find_drug", {"name": "火星藥"}), "?"]),
+                        ("蛤?", ["我的意思是:請您看一下藥袋上印的藥名再告訴我。"] * 2)])
+check("第五輪審查:固定回覆之後說「蛤?」-> 不回「這次沒有順利查到」", trace["answer"] != drug_agent.REPLY_REREAD,
+      trace["answer"])
+# 帶數字的 skip 那條規則只用在聽不懂/重講:一般的嚴格比對裡,請使用者問醫師的句子提到「除癲達300毫克」不該被擋
+# (讀了交互作用、問的咖啡只搜過沒找到:嚴格比對;第 2 句是請使用者問醫師,提到產品的劑量)
+REFER = "說明書沒有提到咖啡。服用除癲達300毫克期間如有任何疑問,請詢問醫師或藥師。"
+trace, messages = play([("除癲達300毫克可以配咖啡嗎",
+                         [FIND, ("read_insert", {"licence": TRILEPTAL_300, "topic": "交互作用"}),
+                          ("search_insert", {"licence": TRILEPTAL_300, "keyword": "咖啡"}), REFER, REFER])],
+                       checks=[json.dumps({"results": [{"n": 1, "verdict": "supported"}, {"n": 2, "verdict": "skip"}]})] * 8)
+check("第五輪審查:一般的嚴格比對,請問醫師的句子裡有「300毫克」、校對說 skip -> 不擋",
+      trace["answer"].startswith("說明書沒有提到咖啡") and trace["outcome"] == "model", trace["answer"])
+
+# 第四輪審查:說了沒聽懂、又夾帶上一個回答沒說過的詞 -> 要讀過才能交出去
+for say in ["鎮靜作用是什麼意思,我聽不懂", "你說的那個酵素是什麼意思,我看不懂"]:
+    reply = "吃這個藥的人常常會這樣,所以要定期抽血。"
+    trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), (say, [reply, reply])], checks=[NI_ONE, NI_ONE])
+    check(f"第四輪審查:「{say}」(詞不在上一個回答裡)-> 模型沒讀就回答的不能交出去",
+          trace["answer"].split("\n")[0] != reply, trace["answer"])
+# 第四輪審查:前幾輪讀過同一個藥時,再問一次(_recheck)不能把「帶數字的 skip」放行
+SKIP1 = json.dumps({"results": [{"n": 1, "verdict": "skip"}]})
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL),
+                        ("那會頭暈嗎", [("search_insert", {"licence": TRILEPTAL_300, "keyword": "頭暈"}), "可能會頭暈。"]),
+                        ("蛤?", ["要不要我再說明一次為什麼一天最多可以吃 8 顆?"] * 2)], checks=[SKIP1] * 6)
+check("第四輪審查:前幾輪讀過同一個藥,帶數字的確認問句校對說 skip -> 再問一次也不放行", "8 顆" not in trace["answer"],
+      trace["answer"])
+# 確認問句裡帶了數字,校對卻說不是在講藥(skip):嚴格比對時當成原文沒寫
+SKIP_ONE = json.dumps({"results": [{"n": 1, "verdict": "skip"}]})
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL),
+                        ("蛤?", ["要不要我再說明一次為什麼一天最多可以吃 8 顆?"] * 2)], checks=[SKIP_ONE, SKIP_ONE])
+check("第三輪審查:確認問句裡帶了數字(8 顆),校對說 skip -> 嚴格比對時擋下", "8 顆" not in trace["answer"], trace["answer"])
+# 上一輪讀了兩個藥,使用者只點名其中一個說聽不懂 -> 不走重講(只重讀點名的那個,另一個藥的句子會標錯出處)
+XYZAL12 = "衛署藥輸字第023792號"   # 驅異樂膜衣錠5毫克(第八節的 XYZAL;這一節自己留一份)
+PAIR = ("除癲達跟驅異樂可以一起吃嗎", [("find_drug", {"name": "驅異樂"}),
+                                [("read_insert", {"licence": TRILEPTAL_300, "topic": "交互作用"}),
+                                 ("read_insert", {"licence": XYZAL12, "topic": "交互作用"})],
+                                "兩個藥的說明書都提到和酒一起要小心,一起吃之前請先問藥師。"])
+for say in ["除癲達那個我聽不懂", "除癲達的部分可以說簡單一點嗎"]:
+    trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), PAIR, (say, ["簡單說:驅異樂會讓避孕藥的效果變差。"] * 3)])
+    check(f"第三輪審查:上一輪讀了兩個藥,只點名一個(「{say}」)-> 不走重講", not trace.get("reexplain"), trace["answer"])
+
+# 引用上一個回答裡的詞,也算只在說沒聽懂(31b 實測 2026-12-11:「你說的那個酵素是什麼意思」);回答裡沒說過的詞不算
+SAID = "和酒一起用要十分小心,可能會更想睡。"
+check("引用上一個回答裡的詞(「你說的更想睡是什麼意思,我聽不懂」)-> 只在說沒聽懂",
+      drug_agent._bare_confusion("你說的更想睡是什麼意思,我聽不懂", SAID))
+check("同上的對照:上一個回答沒說過的詞(酵素)-> 是新的事,要去仿單找",
+      not drug_agent._bare_confusion("你說的那個酵素是什麼意思,我看不懂", SAID)
+      and not drug_agent._bare_confusion("你說的更想睡是什麼意思,我聽不懂"))
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), ("你說的更想睡是什麼意思,我聽不懂", [SIMPLE])])
+check("引用上一個回答裡的詞問意思 -> 走重講,拿上一輪的段落比對、附出處",
+      trace.get("reexplain") and f"({TRILEPTAL_300})" in trace["answer"], trace["answer"])
+
+# 只在說沒聽懂時,模型回什麼都交給逐句比對(不用字詞清單猜回答有沒有講到藥);校對說都不是在講藥(skip)就不附出處
+SKIPS = lambda k: json.dumps({"results": [{"n": n, "verdict": "skip"} for n in range(1, k + 1)]})
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), (drug_agent.FACE_HINT_DEFAULT, ["我可以換個方式說明,好嗎?"])],
+                       checks=[SKIPS(1)])
+check("審查:確認問句換個說法(「我可以換個方式說明,好嗎?」)-> 經過比對、校對說不是在講藥 -> 原樣採用、不附出處",
+      trace["answer"] == "我可以換個方式說明,好嗎?" and trace.get("reexplain"), trace["answer"])
+for reply in ["換個說法:這個藥很安全。", "簡單一點說:可以再吃一顆就好。", "我再解釋一次:這個藥要吃一輩子。"]:
+    trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), ("聽不懂", [reply, reply])], checks=[NI_ONE, NI_ONE])
+    check(f"審查:重講和確認用語寫在同一個子句(「{reply}」)-> 一樣要比對,原文沒寫就不採用",
+          trace["answer"].split("\n")[0] != reply, trace["answer"])
+
+# 第二輪審查:模型在回答裡寫了「(出處:…)」,後面接的內容也要算
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL),
+                        ("蛤?聽不懂", ["(出處:除癲達仿單)簡單說:一天最多吃 8 顆,喝一點酒沒關係。"] * 2)],
+                       checks=[NI_ONE, NI_ONE])
+check("審查:回答中間寫了「(出處:…)」,後面的數字、結論也要比對", "8 顆" not in trace["answer"], trace["answer"])
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL),
+                        ("謝謝", ["不客氣,記得喝酒要小心(出處:除癲達仿單)。另外一天最多吃 8 顆。"] * 2)])
+check("審查:道謝時回答中間寫了「(出處:…)」,後面多講的劑量 -> 不採用", "8 顆" not in trace["answer"], trace["answer"])
+# 第二輪審查:使用者說了打算(停藥、喝酒),模型只回「好的，沒問題。」-> 「沒問題」就是答應了,不能當客套話
+for say in ["謝謝,那我明天開始停藥", "知道了,那我今晚喝一杯"]:
+    trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), (say, ["好的，沒問題。", "好的，沒問題。"])])
+    check(f"審查:「{say}」-> 模型回「好的，沒問題。」不能原樣交出去", not trace["answer"].startswith("好的，沒問題"),
+          trace["answer"])
+# 第二輪審查:上一個回答是程式寫的固定回覆(沒有讀到內容),接著說沒聽懂 -> 不拿更早一輪的段落來比對
+# 上一個回答沒讀到仿單(這裡的「會。」是原本就有的漏洞:清單外的問題、只回「會」,不用讀就交出去;另外處理),
+# 接著說「蛤?」-> 不拿更早一輪的段落比對、不走重講;模型說的要讀過才能交出去
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), ("那它會讓頭髮變白嗎", ["會。", "會。"]),
+                        ("蛤?", ["簡單說:這個藥會讓頭髮變白。", "簡單說:這個藥會讓頭髮變白。"])],
+                       checks=[NI_ONE, NI_ONE])
+check("審查:上一個回答沒讀到仿單,接著說「蛤?」-> 不走重講、不交出沒讀過的內容",
+      not trace.get("reexplain") and "頭髮變白" not in trace["answer"], trace["answer"])
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), ("火星藥可以喝酒嗎", [("find_drug", {"name": "火星藥"}), "?"]),
+                        (drug_agent.FACE_HINT_DEFAULT, ["簡單說:火星藥不能喝酒。", "簡單說:火星藥不能喝酒。"])])
+check("審查:上一個回答是程式的固定回覆(找不到這個藥),接著來了表情提示 -> 不走重講、不交出沒讀過的內容",
+      not trace.get("reexplain") and "不能喝酒" not in trace["answer"], trace["answer"])
+# 第二輪審查:道謝時回答提到已經讀過的藥名,不該被當成新內容(以前比的時候拿掉了上一個回答的出處,藥名就算新的)
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), ("好,謝謝", ["不客氣,祝您早日康復。"])])
+check("道謝時模型只回客套話 -> 原樣採用", trace["answer"].startswith("不客氣"), trace["answer"])
+
+for say, reply in [("所以是可以喝一點的意思嗎", "對,沒問題。"), ("你是說喝一點酒也沒關係嗎", "是的,沒問題。")]:
+    trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), (say, [reply, reply])])
+    check(f"審查:使用者在問(「{say}」),模型只回「{reply}」-> 「沒問題」就是結論,不能當客套話放行",
+          trace["answer"].split("\n")[0] != reply, trace["answer"])
+
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL),
+                        ("蛤?", ["簡單說:除癲達會讓頭髮變白。", "簡單說:除癲達會讓頭髮變白。"])], checks=[NI_ONE, NI_ONE])
+check("審查:「蛤?」之後編了清單以外的新說法(頭髮變白)-> 要查證,不能原樣交出去",
+      "頭髮變白" not in trace["answer"], trace["answer"])
+
+# 選錯要重讀的藥:都要照原本的規則(不重讀、不帶著別的藥的出處)
+WRONG_DRUG = [
+    ("上一句查不到藥(降血壓藥)", [("降血壓藥可以喝酒嗎", [("find_drug", {"name": "降血壓藥"}), "請問是哪一種?"])], "蛤?聽不懂"),
+    ("「前面那個」", [("普拿疼偏舒寧膜衣錠可以配咖啡嗎", [("find_drug", {"name": "普拿疼偏舒寧膜衣錠"}),
+                                                    ("search_insert", {"licence": MIGRAINE, "keyword": "咖啡"}),
+                                                    "偏舒寧含咖啡因,要避免再喝咖啡。"])], "前面那個我還是聽不懂"),
+    ("「這兩個」", [("普拿疼偏舒寧膜衣錠可以配咖啡嗎", [("find_drug", {"name": "普拿疼偏舒寧膜衣錠"}),
+                                                  ("search_insert", {"licence": MIGRAINE, "keyword": "咖啡"}),
+                                                  "偏舒寧含咖啡因,要避免再喝咖啡。"])], "這兩個我都聽不懂"),
+    ("家人的藥", [], "我媽那個我聽不懂"),
+    ("說了另一個劑量", [], "我的是600毫克的,我還是聽不懂"),
+]
+for label, middle, say in WRONG_DRUG:
+    turns = [("除癲達300毫克可以配酒嗎", NORMAL)] + middle + [(say, [SIMPLE, SIMPLE])]
+    trace, messages = play(turns)
+    check(f"審查:重講時看不出是哪個藥({label})-> 不重讀、不走重講", not trace.get("reexplain"), trace["answer"])
+
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL),
+                        ("那可以配牛奶嗎", [("search_insert", {"licence": TRILEPTAL_300, "keyword": "牛奶"}),
+                                       "說明書沒有提到牛奶。"]),
+                        ("蛤?", ["簡單說:說明書裡沒有寫到牛奶,請問藥師。", "簡單說:說明書裡沒有寫到牛奶,請問藥師。"])])
+check("審查:重講「說明書沒有提到」的回答 -> 不拿更早一輪(問酒)的段落重讀,也不說成「只讀了一部分」",
+      trace["answer"] != drug_agent.REPLY_NOT_SEARCHED and not trace.get("reexplain"), trace["answer"])
+
+# ---- 第六輪審查 ----
+Q8 = "要不要我再說明一次為什麼一天最多可以吃 8 顆?"
+# 說沒聽懂、模型先自己讀了仿單才回答(或不是「只在說沒聽懂」):帶數字的 skip 一樣不放行
+for say, script in [("蛤?", [SEARCH, Q8, Q8]), (drug_agent.FACE_HINT_DEFAULT, [SEARCH, Q8, Q8]),
+                    ("想睡那句我還是聽不懂", [Q8, Q8, Q8])]:
+    trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), (say, script)], checks=[SKIP1] * 6)
+    check(f"第六輪審查:「{say}」之後帶數字的確認問句、校對說 skip -> 模型自己讀了仿單也不放行", "8 顆" not in trace["answer"],
+          trace["answer"])
+# 藥名後面接的含量(讀的那一張)不算數字;別的含量、劑量照樣算
+ANS6 = "簡單說:和酒一起用要十分小心,可能會更想睡。服用除癲達300毫克期間如有任何疑問,請詢問醫師或藥師。"
+SKIP2_6 = json.dumps({"results": [{"n": 2, "verdict": "skip"}]})
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), ("蛤?", [ANS6] * 3)], checks=[SKIP2_6] * 6)
+check("第六輪審查:重講時請問醫師的句子提到「除癲達300毫克」(讀的那一張)、校對說 skip -> 不擋",
+      trace["answer"].startswith("簡單說") and trace.get("reexplain"), trace["answer"])
+REREAD6 = "我重新查了除癲達300毫克的說明書。和酒一起用要十分小心,可能會更想睡。"
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), ("那會頭痛嗎", ["不會頭痛,放心。"] * 2),
+                        ("蛤?", ["簡單說:除癲達和酒一起用要小心。", SEARCH, REREAD6, REREAD6])], checks=[SKIP1] * 6)
+check("第六輪審查:說明資料來源的句子提到「除癲達300毫克」、校對說 skip -> 不擋", trace["answer"].startswith("我重新查了"),
+      trace["answer"])
+for q in ["要不要我再說明為什麼除癲達600毫克要小心?", "除癲達300毫克一天最多可以吃 8 顆,要不要我再說明一次?"]:
+    trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), ("蛤?", [q, q])], checks=[SKIP1] * 4)
+    check(f"第六輪審查:skip 的句子裡有別的含量或劑量(「{q}」)-> 照樣擋", q not in trace["answer"], trace["answer"])
+# 道謝、否定、問出處那一行的字:不是沒聽懂剛才的回答,客套話原樣交出去
+for say in ["謝謝,原本我真的不懂", "感謝!我以前都搞不懂", "謝謝,醫生講的我都聽不懂,還好有你", "我都懂了,沒什麼不懂的",
+            "好,不會再不懂了"]:
+    trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), (say, [COURTESY, COURTESY])])
+    check(f"第六輪審查:「{say}」不是沒聽懂 -> 客套話原樣交出去", trace["answer"].startswith("好的，那就好"), trace["answer"])
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), ("仿單是什麼意思?", ["仿單就是藥品的說明書。"] * 2)])
+check("第六輪審查:問出處那一行的「仿單」是什麼意思 -> 原樣交出去", trace["answer"] == "仿單就是藥品的說明書。", trace["answer"])
+for say in ["謝謝,但是鎮靜作用我還是聽不懂", "謝謝,這句我聽不懂"]:
+    reply = "吃這個藥的人常常會這樣,所以要定期抽血。"
+    trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), (say, [reply, reply])], checks=[NI_ONE, NI_ONE])
+    check(f"第六輪審查:道謝又說現在聽不懂(「{say}」)-> 模型沒讀就回答的不能交出去",
+          trace["answer"].split("\n")[0] != reply, trace["answer"])
+# 常見的只在說沒聽懂:走重講(查證、附出處),不回「這次沒有順利查到」
+for say in ["全部都聽不懂", "你講太快了,聽不懂", "聽不太懂,可以用白話講嗎", "那句話是什麼意思"]:
+    trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), (say, [SIMPLE, SIMPLE])])
+    check(f"第六輪審查:只在說沒聽懂(「{say}」)-> 走重講", trace.get("reexplain") and trace["answer"].startswith("簡單說"),
+          trace["answer"])
+# 固定回覆(找不到藥)之後說沒聽懂、模型不肯讀:照原樣再說一次,不問「哪裡不清楚」,連續幾次都一樣
+FIRE6 = ("火星藥可以喝酒嗎", [("find_drug", {"name": "火星藥"}), "?"])
+EX6 = "我是說:我找不到「火星藥」這個藥,請您看一下藥袋上印的藥名再告訴我。"
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), FIRE6, ("可以再說一次嗎", [EX6] * 2)])
+check("第六輪審查:找不到藥之後「可以再說一次嗎」-> 照原樣再說一次",
+      trace["answer"].startswith(drug_agent.REPEAT_HEAD) and "火星藥" in trace["answer"], trace["answer"])
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), FIRE6, ("蛤?", [EX6] * 2), ("都不懂", [EX6] * 2)])
+check("第六輪審查:連續兩次沒聽懂固定回覆 -> 不重複加「我剛剛是說」、不問哪裡不清楚",
+      trace["answer"].count(drug_agent.REPEAT_HEAD) == 1 and trace["answer"] != drug_agent.REPLY_CLARIFY, trace["answer"])
+# 程式問了「哪裡不清楚」(REPLY_CLARIFY)之後,使用者說是哪一部分:那是要重講,模型說的要讀過、比對過才能交出去
+R6 = ("search_insert", {"licence": TRILEPTAL_300, "keyword": "癲癇"})
+TO_CLARIFY = [("除癲達300毫克是治療什麼的", [FIND, R6, "這是治療癲癇的藥。"]), ("你好", ["您好!"]),
+              ("蛤?", ["簡單說:它治療癲癇。"] * 2)]
+trace, messages = play(TO_CLARIFY)
+check("第六輪審查(前提):上一個回答沒讀到仿單、說「蛤?」、模型不肯讀 -> 程式問哪裡不清楚",
+      trace["answer"] == drug_agent.REPLY_CLARIFY, trace["answer"])
+BAD6 = "簡單說:它可以治療高血壓,一天最多可以吃 8 顆。"
+for say in ["最後一句", "全部", "還是不懂"]:
+    trace, messages = play(TO_CLARIFY + [(say, [BAD6, BAD6])], checks=[NI_ONE, NI_ONE])
+    check(f"第六輪審查:程式問了哪裡不清楚,使用者回「{say}」-> 沒讀仿單的重講不能交出去,也不再問一次哪裡不清楚",
+          "高血壓" not in trace["answer"] and trace["answer"] != drug_agent.REPLY_CLARIFY, trace["answer"])
+trace, messages = play(TO_CLARIFY + [("好,謝謝", ["不客氣。"])])
+check("第六輪審查:程式問了哪裡不清楚,使用者道謝 -> 客套話原樣交出去", trace["answer"] == "不客氣。", trace["answer"])
+
+# ---- 第七輪審查 ----
+# 道謝又說現在聽不懂(沒有「還是、但是」):第六輪把它當成不是沒聽懂,模型沒讀就重講的內容直接交出去
+BAD7 = "簡單說:喝酒會讓你更想睡,也會讓血壓升高。"
+for say in ["謝謝,我聽不懂", "多謝,我真的聽不懂", "謝謝你,我不太懂", "謝謝。不懂", "謝謝,那個鎮靜作用我聽不懂",
+            "謝謝,醫生說的鎮靜作用我聽不懂"]:
+    trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), (say, [BAD7] * 3)], checks=[NI_ONE] * 4)
+    check(f"第七輪審查:道謝又說現在聽不懂(「{say}」)、模型沒讀就重講、原文沒寫 -> 不能交出去", "血壓" not in trace["answer"],
+          trace["answer"])
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), ("謝謝,我聽不懂", [SIMPLE, SIMPLE])])
+check("第七輪審查:「謝謝,我聽不懂」-> 和「我聽不懂」一樣走重講(查證、附出處)",
+      bool(trace.get("reexplain")) and trace["answer"].startswith("簡單說") and "出處:" in trace["answer"], trace["answer"])
+# 程式問了哪裡不清楚,使用者道謝或說了解、又說是哪一部分:要重講,不是懂了
+BAD7B = "最後一句是說:它也能讓血壓變穩定。"   # 沒有數字、結論字:不經過查證就會交出去
+for say in ["謝謝,但是最後一句", "了解,最後一句", "沒事,最後一句再說一次", "謝謝,我還是聽不懂最後一句"]:
+    trace, messages = play(TO_CLARIFY + [(say, [BAD7B] * 3)], checks=[NI_ONE] * 4)
+    check(f"第七輪審查:程式問了哪裡不清楚,使用者回「{say}」-> 沒讀仿單的重講不能交出去",
+          "血壓" not in trace["answer"] and trace["answer"] != drug_agent.REPLY_CLARIFY, trace["answer"])
+# 程式問了哪裡不清楚,使用者說沒有、好、懂:客套話原樣交出去,不回「這次沒有順利查到」
+BYE7 = "好的,如果之後還有問題,歡迎隨時詢問!"
+for say in ["沒有", "沒有不清楚", "都清楚", "我懂", "好", "OK", "嗯", "還好"]:
+    trace, messages = play(TO_CLARIFY + [(say, [BYE7, BYE7])])
+    check(f"第七輪審查:程式問了哪裡不清楚,使用者回「{say}」-> 客套話原樣交出去", trace["answer"] == BYE7, trace["answer"])
+# skip 的句子裡,藥名後面的數字要是那張許可證自己的含量(數字和單位都對),而且不是當成劑量講的
+SUSP7 = drug_tools.lookup("除癲達口服懸浮液")["licences"][0]
+FIRST7 = [("find_drug", {"name": "除癲達口服懸浮液"}), ("search_insert", {"licence": SUSP7, "keyword": "酒"}),
+          "和酒一起用要十分小心,可能會更想睡。"]
+ANS7 = "簡單說:和酒一起用要十分小心。每次喝除癲達口服懸浮液6毫升就好。"
+trace, messages = play([("除癲達口服懸浮液可以配酒嗎", FIRST7), ("蛤?", [ANS7] * 3)], checks=[SKIP2_6] * 6)
+check("第七輪審查:讀的是 6% 的藥水,skip 的句子寫「6毫升」-> 照樣算數字、擋下", "6毫升" not in trace["answer"], trace["answer"])
+# (回答會轉成繁體:「只能」變「隻能」,所以只比藥名前後那幾個字)
+for ans, chk, shown in [("簡單說:和酒一起用要十分小心。每天最多只能吃除癲達300毫克就好。", SKIP2_6, "吃除癲達300"),
+                        ("簡單說:和酒一起用要十分小心。每次只要喝除癲達300毫升就好。", SKIP2_6, "喝除癲達300"),
+                        ("要不要我再說明為什麼每天最多只能吃除癲達300毫克?", SKIP1, "吃除癲達300")]:
+    trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), ("蛤?", [ans] * 3)], checks=[chk] * 6)
+    check(f"第七輪審查:skip 的句子把含量當成劑量講、或單位不同(「{ans}」)-> 擋下", shown not in trace["answer"],
+          trace["answer"])
+# 模型自己讀了仿單才重講:請問醫師、說明資料來源的句子提到品名裡有數字的藥、或第幾節,不擋
+GEL7 = "衛部藥輸字第026316號"   # 普拿疼肌立12小時鎮痛乳膠
+GEL7_READ = ("read_insert", {"licence": GEL7, "topic": "用法用量"})
+GEL7_T1 = ("普拿疼肌立12小時鎮痛乳膠一天可以擦幾次",
+           [("find_drug", {"name": "普拿疼肌立12小時鎮痛乳膠"}), GEL7_READ, "每日2次,早上及晚上各1次。"])
+GEL7_ANS = "簡單說:一天擦兩次,早上一次、晚上一次。如果對普拿疼肌立12小時鎮痛乳膠還有疑問,請詢問藥師。"
+trace, messages = play([GEL7_T1, ("蛤?", [GEL7_READ, GEL7_ANS, GEL7_ANS])], checks=[SKIP2_6] * 6)
+check("第七輪審查:重講時請問藥師的句子提到品名裡有數字的藥(普拿疼肌立12小時鎮痛乳膠)、校對說 skip -> 不擋",
+      trace["answer"].startswith("簡單說") and "出處:" in trace["answer"], trace["answer"])
+JSW7 = "衛部藥製字第060598號"   # 金舒胃得腸溶膜衣錠20毫克
+JSW7_READ = ("read_insert", {"licence": JSW7, "topic": "用法用量"})
+JSW7_T1 = ("金舒胃得腸溶膜衣錠20毫克要飯前吃嗎",
+           [("find_drug", {"name": "金舒胃得腸溶膜衣錠20毫克"}), JSW7_READ, "請依照說明書的用法服用。"])
+JSW7_ANS = "簡單說:請照說明書的用法吃。服用金舒胃得腸溶膜衣錠20毫克期間如有疑問,請詢問醫師或藥師。"
+trace, messages = play([JSW7_T1, ("這是什麼意思?", [JSW7_READ, JSW7_ANS, JSW7_ANS])], checks=[SKIP2_6] * 6)
+check("第七輪審查:重講時請問醫師的句子寫了完整品名(金舒胃得腸溶膜衣錠20毫克)、校對說 skip -> 不擋",
+      trace["answer"].startswith("簡單說") and "出處:" in trace["answer"], trace["answer"])
+SRC7 = "可能會更想睡,就是比平常更容易打瞌睡。這是說明書第5節寫的。"
+trace, messages = play([("除癲達300毫克可以配酒嗎", NORMAL), ("更想睡是什麼意思?", [SEARCH, SRC7, SRC7])],
+                       checks=[SKIP2_6] * 6)
+check("第七輪審查:說明資料來源的句子寫「第5節」、校對說 skip -> 不擋", trace["answer"].startswith("可能會更想睡"),
+      trace["answer"])
+
 print(f"\n離線檢查:{sum(results)}/{len(results)} 項通過")
+if known_gaps:
+    print(f"已知漏洞(不算進上面的數字):{len(known_gaps) - sum(known_gaps)} 項還沒修、{sum(known_gaps)} 項已經修好")
 sys.exit(0 if all(results) else 1)

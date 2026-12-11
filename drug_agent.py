@@ -86,6 +86,14 @@ SYSTEM_PROMPT = (
     "仿單常寫了停藥、出現過敏時該怎麼做,要照仿單講,再請使用者詢問醫師。\n"
     "- 仿單寫「見警語及注意事項(5.1.2)」「參閱3.3」的地方,詳細內容在那一節;"
     "使用者問的事寫在這種地方,要用 search_insert 找到那一節的內容再回答。\n"
+    "- 使用者說聽不懂、問「什麼意思」、要你講簡單一點,或對話裡出現「〔表情提示〕」(系統送來的訊號:鏡頭看到使用者"
+    "可能有疑惑;不要把這幾個字寫進回答),由你自己判斷怎麼做:\n"
+    "  - 只有〔表情提示〕、使用者沒有說話:先用一句話問他剛剛的說明是不是哪裡不清楚,不要直接重講;"
+    "這句問話裡不要重複藥品的內容(例如只問「剛剛的說明有哪裡不清楚嗎?」,不要問「剛剛說不能喝酒的部分清楚嗎?」)。\n"
+    "  - 使用者說了聽不懂、要你講簡單一點:直接把剛才的重點用更簡單的方式再講一次。"
+    "只回「蛤?」這類一個字的:你判斷要先問他哪裡不懂,還是直接重講最重要的那一句。\n"
+    "  - 重講時內容和剛才一樣,只換說法:句子短、一次講一件事、用日常用語,專有名詞要馬上用白話解釋,先講結論。"
+    "不要加新的藥品內容,也不要改變仿單的語氣。\n"
     "- 回答要簡短、口語,先講結論。仿單裡的專有名詞要用白話解釋。\n"
     "- 不用自己寫出處,系統會依你讀到的內容自動加上。\n"
     "- 全程使用繁體中文。"
@@ -153,6 +161,9 @@ NUDGE_FOUND = (
 NUDGE_VERIFY = "你的回答有地方和仿單原文對不上:"
 NUDGE_VERIFY_END = ("請不要再呼叫工具,照仿單原文的意思重新回答使用者剛才的問題。"
                     "仿單沒有寫的事不要自己補,也不要把原文講得更肯定或更寬鬆。")
+# 重講時(使用者說聽不懂)接在 NUDGE_VERIFY_END 後面
+NUDGE_VERIFY_SIMPLE = ("使用者剛才說聽不懂:請維持一樣簡單、口語的說法,只改掉上面和原文對不上的地方;"
+                       "不要照抄原文,也不要提到之前說錯了或改過。")
 NUDGES = {"find": NUDGE_FIND, "found": NUDGE_FOUND, "read": NUDGE_READ, "reread": NUDGE_REREAD, "search": NUDGE_SEARCH,
           "topic": NUDGE_TOPIC, "cover": NUDGE_COVER, "verify": NUDGE_VERIFY}
 # 回答交給使用者之前,要不要拿回答和讀到的仿單原文逐句比對(多呼叫一次模型)。
@@ -200,8 +211,14 @@ _EDIT_TALK = re.compile(
     r"|" + _EDIT_VERB + r"(?:掉|除|去|正)?了?(?:[那這該上前第][^。，,]{0,4}句"               # 「刪除了那一句」
     r"|[^。，,]{0,4}(?:原本|原來|剛才|剛剛|上面|之前|先前|前面)的?(?:回答|內容))"
     # 「我之前的回答不夠精確」。不收「反應」:「如果原本的反應不夠好,醫師可以加量」是回答的內容
-    r"|(?:我|剛才|剛剛|之前|先前|上面|原本)的?(?:回答|說法|搜尋|回覆)[^。，,]{0,4}"
-    r"(?:不夠|有誤|有錯|錯了|不正確|不精確|不完整)"
+    r"|(?:我|剛才|剛剛|之前|先前|上面|原本)的?(?:前一次|上一次|前一個|上一個|第一次)?的?(?:回答|說法|搜尋|回覆|說明|解釋)"
+    r"[^。，,]{0,4}(?:不夠|有誤|有錯|錯了|不正確|不精確|不完整)"
+    # 「重新根據說明書回答如下:」(31b 實測 2026-12-11,一般回答被擋下、提醒之後)
+    r"|^[^。，,]{0,4}重新[^。，,]{0,8}(?:回答|說明|整理)如下[：:]?$"
+    # 「我重新為您說明:」(31b 實測 2026-12-11:重講被比對擋下、提醒之後,開頭寫「對不起，我之前的說明有誤，我重新為您說明：」;
+    # 使用者沒看過被擋下的那一版,「之前的說明有誤」會讓他以為上一輪查證過的回答是錯的)
+    r"|^我?(?:重新|再)(?:為您|為你|幫您|幫你|跟您|跟你|向您|向你)?(?:說明|解釋|整理|回答)(?:一次|一遍|一下)?(?:如下)?[：:]?$"
+    r"|^[^。，,]{0,4}正確的(?:回答|說法|說明|內容)(?:應該)?(?:如下|是)[：:]?$"                    # 「正確的回答如下:」
     r"|(?:回答|說法|回覆)[^。，,]{0,8}(?:誤會|誤解|混淆)"                                    # 「我之前的回答可能讓您產生誤會」
     r"|(?:修改|修正|更正|改正|改寫|調整|更新|重寫|重新整理)(?:過|後)的?(?:回答|內容|版本)"  # 「修正後的回答」
     r"|^[^。，,]{0,6}(?:修正|更正|修改|改正|改寫|更新|重寫|重新(?:整理|說明|回答|撰寫))如下[：:]?$"  # 「修正如下:」「我重新整理如下:」
@@ -454,6 +471,11 @@ REPLY_NEED_NAME = ("這個問題我要先查到藥品的說明書才能回答。
                    "如果是想知道該吃什麼藥、或身體不舒服該怎麼辦,請詢問醫師或藥師。")
 REPLY_READ_FAILED = "我找到這個藥了,但沒有順利讀到它的說明書,所以現在不能回答。請再問一次,或直接詢問藥師。"
 REPLY_REREAD = "這個問題我要再查一次說明書才能回答,但這次沒有順利查到。請再問一次,或直接詢問藥師。"
+# 使用者只在說沒聽懂(或只有表情提示),模型說的沒辦法查證、又不肯再讀:程式問他哪裡不清楚(不含藥品內容)。
+# 他沒有問需要查說明書的事,回「這次沒有順利查到」答非所問(2026-12-11 第五輪審查)
+REPLY_CLARIFY = "剛剛的說明有哪裡不清楚嗎?可以告訴我是哪一部分,我再說明一次。"
+# 使用者沒聽懂程式寫的固定回覆(找不到藥、讀不到…):照原樣再說一次,前面加這句(第六輪審查)
+REPEAT_HEAD = "我剛剛是說:"
 # 模型交白卷(或失控)時,對話紀錄裡「它原本想說的話」用這句代替。只是佔位,不能當成回答交給使用者
 NO_DRAFT = "(沒有內容)"
 REPLY_NOT_SEARCHED = "我只讀了說明書的一部分,還不能確定整份說明書有沒有提到這件事。請再問一次,或直接詢問藥師。"
@@ -461,7 +483,7 @@ REPLY_PARTIAL = "您問到的藥,我還沒有每一個都讀到說明書,所以�
 REPLY_EMPTY = "我讀到了說明書,但沒有順利整理出回答。請再問一次,或直接詢問藥師。"
 REPLY_NO_ANSWER = "抱歉,我沒有順利整理出回答。請再問一次;藥品的問題也可以直接詢問藥師。"
 FIXED_REPLIES = (REPLY_NEED_NAME, REPLY_READ_FAILED, REPLY_REREAD, REPLY_NOT_SEARCHED, REPLY_PARTIAL,
-                 REPLY_EMPTY, REPLY_NO_ANSWER)
+                 REPLY_EMPTY, REPLY_NO_ANSWER, REPLY_CLARIFY)
 # 整份仿單找過、都沒有,模型卻回答了別的內容(手上沒有仿單內容,那只能是憑記憶)
 REPLY_SEARCHED_NONE = "我在這個藥的說明書裡找過了,沒有提到這件事。請詢問藥師。"
 # 提醒過一次,回答還是和仿單原文對不上:不給模型的回答,改給原文(原文經程式核對過,一字不差在讀到的仿單裡;沒有原文可引用就只說對不上)
@@ -1310,6 +1332,24 @@ _THANKS = re.compile(r"謝謝|感謝|了解|瞭解|知道了|好的|收到|回�
 # 問「剛才的回答是什麼意思」、請助理換個講法:不是在問新的仿單內容
 _META = re.compile(r"什麼意思|意思是|的意思|是指|所以是|所以說|你是說|剛剛說|剛才說|你說的|聽不懂|看不懂"
                    r"|再說一次|再講一次|簡單一點|白話|講清楚|說清楚|慢一點|台語|臺語|國語|英文|大聲")
+# 只回一個字的「蛤?」「啥?」「嗯?」:多半是沒聽懂剛才的回答(2026-12-11 基準實測:「蛤?聽不懂」被當成在問新的事,
+# 模型寫的簡單版被擋下、換成「這次沒有順利查到」)
+# 「嗯」「嗯嗯」「嗯。」是應答,不算;要帶問號或刪節號(「嗯?」「嗯......」)才算(2026-12-11 第三輪審查)
+_HUH = re.compile(r"^\s*(?:(?:蛤+|啥|什麼)\s*[?？!！.。…]*|(?:嗯+|咦|欸)\s*(?:[?？]|…|\.{2,}|。{2,})[?？!！.。…]*)\s*$")
+# 說沒聽懂、要再講一次、講簡單一點的說法(_bare_confusion 用)。不放進 _META:_META 對上的話 _asks_content 一律當成
+# 沒在問,「不太懂,那可以開車嗎?」就不用讀講開車的段落(2026-12-11 審查)
+_CONFUSED = re.compile(r"聽不太懂|看不太懂|聽不懂|看不懂|不太懂|搞不懂|不懂|沒聽懂|沒看懂|不太明白|不明白|不太了解|不了解|不瞭解"
+                       r"|不太清楚|不清楚|什麼意思|啥意思|意思是什麼")
+_REPHRASE = re.compile(r"(?:可以|能不能|可不可以|能|請|麻煩)?(?:你|您)?(?:再|重新)?(?:說|講|解釋|說明)?(?:得|的)?"
+                       r"(?:簡單|白話|清楚|慢|大聲)一?點(?:嗎|呢)?"
+                       r"|(?:可以|能不能|可不可以|請|麻煩)?(?:你|您)?再(?:說|講|解釋|說明)一(?:次|遍)(?:嗎|呢)?"
+                       # 「可以用白話講嗎」(第六輪審查)
+                       r"|(?:可以|能不能|可不可以|能|請|麻煩)?(?:你|您)?再?用?(?:白話|簡單的話)再?(?:說|講|解釋|說明)"
+                       r"(?:一(?:次|遍))?(?:嗎|呢)?")
+# 表情提示:鏡頭看到使用者可能有疑惑時,送進對話的一則「使用者」訊息(之後由 face/signals.py 的中文摘要接上)。
+# 對話模式輸入「困惑」可以模擬(見 main)。模型自己決定要先問他哪裡不清楚,還是直接重講(見 SYSTEM_PROMPT)
+FACE_HINT = "〔表情提示〕"
+FACE_HINT_DEFAULT = FACE_HINT + "使用者沒有說話,表情看起來可能有疑惑。"
 # 和藥品無關的寒暄
 _SMALLTALK = re.compile(r"^\s*(?:你好|您好|哈囉|嗨|hi|hello|你是誰|妳是誰|你叫什麼|再見|掰掰|bye)[\s!！?？。,，]*$", re.I)
 _DOSING = re.compile(r"(一次|每次|一天|每天|一日|每日).{0,6}(顆|錠|粒|包|次|毫升|cc|滴|片)")
@@ -1394,6 +1434,94 @@ def _adds_content(draft: str, before: str) -> bool:
     durations = {m.group(0) for m in _DURATION.finditer(draft)} - {m.group(0) for m in _DURATION.finditer(before)}
     verdicts = set(_VERDICT.findall(draft)) - set(_VERDICT.findall(before))
     return bool(numbers or cues or names or durations or verdicts)
+
+
+# 「只在說沒聽懂」時可以留下的字:語助詞、指回剛才回答的字(_bare_confusion 用)。白名單:拿掉沒聽懂的說法、
+# 讀過的藥名和這些字之後,必須什麼都不剩。用黑名單(沒有主題字、結論字就算)會漏:「我的是六百毫克的,還是聽不懂」
+# 「我孫子那個我聽不懂」「不懂 🍺🚗?」「聽不懂,那檳榔咧?」都被當成只在說沒聽懂(2026-12-11 第二輪審查)
+_BARE_FILLER = re.compile(r"不好意思|對不起|抱歉|還是|真的|完全|根本|有點|有些|一點|部分|地方|你說的|你講的|您說的|剛剛|剛才"
+                          r"|那個|這個|這段|這|那"
+                          r"|全部|整個|整段|整句|句話|句|裡|(?:講|說)(?:得|的)?太快|太快"   # 「全部都聽不懂」「那句話是什麼意思」「你講太快了」(第六輪審查)
+                          r"|謝謝|感謝|多謝"   # 「謝謝,我聽不懂」也是只在說沒聽懂,走重講(第七輪審查)
+                          r"|說明|意思|我|你|您|的|了|啦|啊|呀|欸|耶|喔|哦|呢|吧|嗎|嗯+|蛤+|啥|咦|唉|對|是|都|也|還|再"
+                          r"|[\s,，.。!！?？~～…、:：;；]")
+# 表情提示的描述可以有的字(系統寫的,見 FACE_HINT_DEFAULT;之後接上 face/signals.py 的摘要時要一起擴充)。
+# 白名單:使用者自己打了〔表情提示〕再接話(「我吃的是藥水」「我的是六百毫克」)就不算(第三輪審查)
+_FACE_WORDS = re.compile(r"使用者|沒有說話|表情|看起來|可能|有點|有些|有|疑惑|困惑|皺眉|[\s,，.。、]")
+
+
+def _bare_confusion(text: str, said: str = "") -> bool:
+    """使用者這句話是不是只在說沒聽懂:「蛤?」「還是不懂」「什麼意思?可以說簡單一點嗎」「除癲達那個我聽不懂」,
+    或只有表情提示(〔表情提示〕後面是系統寫的描述,不是使用者的話)。夾帶了任何別的字(新的問題、劑量、劑型、
+    別人、表情符號)就不算,照一般的問題處理。藥名不算(是不是讀過的藥、是不是同一張許可證另外看)。
+    said:上一個回答(不含出處)。使用者引用上一個回答裡的詞(「你說的加成作用是什麼意思」),那個詞也不算:
+    他在問剛才那句話,重講時一樣拿上一輪讀到的原文比對。上一個回答沒說過的詞(「那個酵素是什麼意思」,
+    回答裡沒有酵素)就是新的事,要去仿單裡找。"""
+    text = text or ""
+    if text.startswith(FACE_HINT):
+        return not _FACE_WORDS.sub("", text[len(FACE_HINT):])
+    if _HUH.match(text):
+        return True
+    if not (_CONFUSED.search(text) or _REPHRASE.search(text)):
+        return False
+    # 問號、嗎、呢只能接在沒聽懂的說法後面(「什麼意思呢?」「蛤?聽不懂」):接在別的字後面是新的問題
+    # (「還是不懂,我的也是嗎?」「那個也是?我不懂」,第三輪審查)
+    marked = re.sub(r"蛤+|啥|嗯+|咦", "\0", _REPHRASE.sub("\0", _CONFUSED.sub("\0", text)))
+    marked = re.sub(r"\0[欸耶啦啊呀喔哦呢]+", "\0", marked)
+    if re.search(r"[嗎呢]|(?<![\0?？!！\s])[?？]", marked):
+        return False
+    rest = marked.replace("\0", "")
+    for name in sorted(drug_tools.mentioned(rest), key=len, reverse=True):
+        rest = rest.replace(name, "")
+    left = [word for word in _BARE_FILLER.sub(" ", rest).split() if not (len(word) >= 2 and word in (said or ""))]
+    return not left
+
+
+# 說沒聽懂的字前面有否定(「沒有不清楚」「我沒有不懂」「不會不懂了」),或是看不清楚、記不清楚(字太小、記不得):
+# 不是沒聽懂剛才的回答(2026-12-11 第五輪審查)
+# 「沒什麼不懂的」「不會再不懂了」也是;「仿單是什麼意思」「出處是什麼意思」問的是程式接上的出處那一行,不是仿單內容(第六輪審查)
+_NOT_CONFUSED = re.compile(r"(?:沒有?|不會再?|不再|不是)(?:什麼|甚麼|啥)?(?:" + _CONFUSED.pattern + r")|[看記]不太?清楚"
+                           r"|(?:仿單|出處)(?:是|的)?(?:什麼|啥)意思")
+# 道謝,說的不懂是以前、別人講的(「謝謝,原本我真的不懂」「感謝!我以前都搞不懂」「謝謝,醫生講的我都聽不懂,還好有你」):
+# 不是沒聽懂剛才的回答(_confused_about 用,第六輪審查)。要道謝,也要有以前、別人的字,而且它和說不懂的字之間只能有下面這些字
+# (「謝謝,醫生說的鎮靜作用我聽不懂」不算),又沒有「還是、但是、不過」、沒有指著剛才的回答(這句、你說的)、沒有在問。
+# 只有道謝不算:「謝謝,我聽不懂」是現在聽不懂(第六輪只看道謝,模型沒讀就重講的內容直接交出去,第七輪審查)。
+# 不道謝的(「醫生講的我都聽不懂」)照樣當成沒聽懂:當成陳述句的話,模型順口多講的不會比對(陳述句的漏洞,見 known_gap)
+_GRATEFUL = re.compile(r"謝謝|感謝|多謝")
+_ELSEWHERE = re.compile(r"(?:原本|本來|以前|之前|從前|過去|以往|醫生|醫師|藥師|護理師|護士|別人|人家)"
+                        r"((?:原本|本來|以前|之前|從前|過去|以往|醫生|醫師|藥師|護理師|護士|別人|人家|講的?|說的?|寫的?"
+                        r"|跟我|和我|對我|我|都|也|就|真的|完全|根本|一直|常常|總是|從來|有點|一點|很|太|是|的|[\s、])*)"
+                        r"(?:" + _CONFUSED.pattern + r")")
+_STILL = re.compile(r"還是|仍然|依然|還(?!好)|但|不過|可是|這句|那句|這段|那段|你說|你講|您說|剛剛|剛才|[?？嗎呢]")
+# 回 REPLY_CLARIFY 時只在應答、道謝、說懂了、說沒有不清楚(「沒有」「好」「嗯」「OK」「都清楚」「我懂」「好,謝謝」):不是要重講。
+# 白名單:拿掉這些字之後什麼都不剩才算。說了是哪一部分(「最後一句」)、「但是」「還是」、沒聽懂的說法都不算
+# (第六輪只看有沒有「謝謝」「了解」:「謝謝,但是最後一句」被當成懂了;「沒有」「好」又被當成沒聽懂,回「這次沒有順利查到」,第七輪審查)
+_ACK_WORDS = re.compile(r"謝謝|感謝|多謝|謝|懂了|知道了?|了解|瞭解|清楚|明白|懂|沒事|不用|沒有?問題|沒關係|算了|還好|沒有|沒|不會|收到"
+                        r"|地方|好的|好|是的|是|對|嗯+|喔+|哦+|噢|ok|okay|你好|您好|哈囉|嗨|hi|hello|再見|掰掰|bye"
+                        r"|我|你|您|都|了|啦|啊|呀|欸|耶|吧|的|也|就|很|非常|[\s,，.。!！~～…、:：;；]", re.I)
+# 沒聽懂的說法在子句最後(「鎮靜作用我聽不懂」「還是不懂,那…」),或問「什麼意思」:是聽不懂某件事。
+# 後面還接著別的字的(「不清楚的地方我再問藥師」「我不了解這個病」「我之前都不清楚原來要這麼小心」)是陳述句,照原本的規則
+_CONFUSED_END = re.compile(r"(?:" + _CONFUSED.pattern + r")[了啦啊呀欸耶喔哦呢吧的]*"
+                           r"(?!\w)")   # 後面不是中文、英文、數字(是標點、空白、表情符號或句尾)
+_MEANING = re.compile(r"什麼意思|啥意思|意思是什麼")
+
+
+def _confused_about(text: str) -> bool:
+    """使用者說他聽不懂某件事(不一定只在說沒聽懂,見 _bare_confusion)。"""
+    text = _NOT_CONFUSED.sub("", text or "")
+    if _MEANING.search(text):
+        return True
+    if _GRATEFUL.search(text) and _ELSEWHERE.search(text) and not _STILL.search(text):
+        return False
+    return bool(_CONFUSED_END.search(text))
+
+
+def _acknowledged(text: str) -> bool:
+    """回程式問的「剛剛的說明有哪裡不清楚嗎?」(REPLY_CLARIFY)時,只在應答、道謝、說懂了或沒有不清楚(見 _ACK_WORDS)。"""
+    text = _NOT_CONFUSED.sub("", text or "")
+    if _HUH.match(text) or _CONFUSED.search(text) or _REPHRASE.search(text):
+        return False
+    return not _ACK_WORDS.sub("", text)
 
 
 def _is_topic_word(word: str) -> bool:
@@ -3039,6 +3167,60 @@ def _recent_licences(messages: list[dict]) -> set[str]:
     return found
 
 
+def _fixed_reply(text: str) -> bool:
+    """這個回答是程式寫的固定回覆、反問「是哪一種」、請給藥名、找不到或讀不到、整份找過沒有、和原文對不上,
+    不是模型讀了仿單寫的回答。使用者接著說沒聽懂時,沒有讀到的內容可以重講(2026-12-11 第二輪審查:
+    以前會重讀更早一輪別的段落,拿來比對模型新寫的回答)。"""
+    text = (text or "").strip()
+    return (text.startswith(FIXED_REPLIES + (REPLY_MISMATCH_HEAD, REPEAT_HEAD)) or REPLY_SEARCHED_NONE in text
+            or REPLY_NEED_NAME in text or text.endswith(ASK_ENDS) or text.endswith(UNREAD_ENDS))
+
+
+def _previous_reads(messages: list[dict], licences: set) -> list[tuple[str, dict]]:
+    """最近一輪讀過或搜過 licences 裡任一張仿單的 read_insert / search_insert 呼叫(那一輪裡這幾張的全部呼叫,
+    依原本的順序;整份找過、沒找到的搜尋也算:重讀之後「沒有提到」才有根據),不含這一句話。
+    那一輪什麼內容都沒讀到,就回空的。使用者聽不懂、要重講時,程式照這些呼叫再讀一次:較早的工具回傳會被
+    _compact_old_turns 截短,連續聽不懂兩次就會拿半截的原文比對。程式自己讀的(code_search、重講)也算。"""
+    # 工具呼叫的 id 每一輪會重複(模型、假模型都從 call1 編起):回傳只對同一則 assistant 訊息後面緊接著的那幾則
+    turns, current, waiting = [], None, {}
+    for message in messages[:-1]:
+        role = message.get("role")
+        if role == "user":
+            current, waiting = [], {}
+            turns.append(current)
+        elif current is None:
+            continue
+        elif role == "assistant":
+            waiting = {call.get("id"): call.get("function") or {} for call in message.get("tool_calls") or []}
+        elif role == "tool":
+            fn = waiting.pop(message.get("tool_call_id"), None)
+            if fn:
+                current.append((fn.get("name"), fn.get("arguments"), message.get("content") or ""))
+    # 只看最近一輪讀過或搜過這幾個藥的那一輪。那一輪什麼內容都沒讀到(只搜過、沒找到:回答是「說明書沒有提到」),
+    # 就回空的,照原本的規則;不往更早的輪找:更早那輪讀的是別的事(問牛奶找過沒有,重讀的卻是更早問酒的段落,
+    # 回答就變成「我只讀了說明書的一部分」,2026-12-11 審查)
+    # 只看上一輪(緊接在這句話之前的那一輪):使用者說沒聽懂,指的是上一個回答。上一輪沒讀這幾個藥(固定回覆、
+    # 沒讀仿單就回答的),就回空的,不往更早的輪找:更早那輪讀的是別的事,拿來比對上一個回答的重講是錯的
+    # (2026-12-11 第二輪審查之後)
+    for calls in turns[-1:]:
+        picked, read_something = [], False
+        for name, raw, result in calls:
+            if name not in ("read_insert", "search_insert"):
+                continue
+            try:
+                arguments = json.loads(raw or "{}") if isinstance(raw, str) else raw
+            except ValueError:
+                continue
+            if not (isinstance(arguments, dict)
+                    and drug_tools._resolve_licence(arguments.get("licence")) in licences):
+                continue
+            picked.append((name, arguments))
+            read_something = read_something or _has_content(result)
+        if picked:
+            return picked if read_something else []
+    return []
+
+
 # 較早的幾輪,工具回傳只留開頭。整份仿單的段落一輪就有幾千字,對話一長,
 # 送給模型的內容大半是早就答完的舊仿單,小模型會被舊內容帶偏(拿上一個藥的段落回答這一個)。
 # 保留最近兩輪的全文;更早的只留開頭(第一行【出處】留著,程式靠它知道讀過哪個藥)。
@@ -3148,6 +3330,16 @@ def run_turn(messages: list[dict], provider, full: bool = False) -> dict:
         asked_before = False   # 「好,我回家看一下藥袋」:沒有要接著查
     # 最近一次讀仿單之後,問過「是哪一種」或請使用者給藥名:那之後在講的可能是另一個還沒查到的藥(見 code_search_licences)
     asked_since_read = _asked_since_read(messages)
+    # 程式問過「剛剛的說明有哪裡不清楚嗎?…我再說明一次」(REPLY_CLARIFY),使用者接著說是哪一部分(「最後一句」「全部」):
+    # 這一句要的就是重講,不是一般的陳述句,和說沒聽懂一樣看待(只在應答、道謝、說懂了、說沒有不清楚的不算,見 _acknowledged)。
+    # 程式不再問第二次哪裡不清楚(第六輪審查)
+    after_clarify = previous.strip() == REPLY_CLARIFY
+    # 這句話在說沒聽懂(只在說沒聽懂、表情提示、說聽不懂某件事,或在回 REPLY_CLARIFY):回答多半是重講。
+    # 模型沒讀就回答的要讀過才能交出去(見「這一輪完全沒有讀仿單」);校對說「不是在講藥」(skip)的句子帶了數字,
+    # 一律當成原文沒寫(drug_check 的 skip_numbers),模型先自己讀了仿單才回答的也一樣(以前只在模型沒讀時才算,第六輪審查)
+    confused_turn = bool(read_before) and (
+        (after_clarify and not _acknowledged(user_text))
+        or _bare_confusion(user_text, previous.split("\n\n出處:")[0]) or _confused_about(user_text))
     # 使用者問的事寫在哪一句。這句話本身沒在問,而且只是在回答「是哪一種」(補上完整藥名、說「第二個」),
     # 就往前找最近一句在問事情的(「普拿疼可以配咖啡嗎」)。這句話在講別的事,就不往前找:
     # 不然上一題的「配咖啡」會被拿來檢查這一題的回答。
@@ -3176,6 +3368,10 @@ def run_turn(messages: list[dict], provider, full: bool = False) -> dict:
     pending = None
     last_bad = []        # 最近一次逐句比對找到要擋的句子(提醒後還是錯,固定回覆要引用它的原文)
     last_sentences = 0   # 最近一次逐句比對的回答有幾句
+    last_skip_only = False   # 最近一次逐句比對,校對說每一句都不是在講藥(skip):重講時只是在問使用者哪裡不懂,不附出處
+    # 走了重講那條路(見 code_reread_previous):重讀的是上一輪的段落,不再看「讀的段落和問的事有關」
+    # (這句「蛤?」的 question 會退回更早一句在問事情的話,那件事不一定是上一輪讀的,第四輪審查)
+    reexplaining = False
     # 程式自己搜了仿單(模型不肯再讀,見 code_search):回答是讀到原文之前寫的,逐句比對每一句都要有根據
     strict_check = False
 
@@ -3405,7 +3601,7 @@ def run_turn(messages: list[dict], provider, full: bool = False) -> dict:
             return "cover"
         if _says_not_mentioned(content, quoted()) and not claim_ok(content=content):
             return "search"
-        if asks_content or question != user_text:
+        if (asks_content or question != user_text) and not reexplaining:
             if not topic_ok():
                 return "topic"
         return None
@@ -3446,7 +3642,10 @@ def run_turn(messages: list[dict], provider, full: bool = False) -> dict:
         return finish(_reply_mismatch(bad, quote_label), "code", verbatim=True, also=also)
 
     def converted_text(answer: str) -> str:
-        """模型的回答轉成繁體,再把轉錯的藥名改回工具回傳裡的寫法。"""
+        """模型的回答轉成繁體,再把轉錯的藥名改回工具回傳裡的寫法。
+        「〔表情提示〕」是系統送進對話的訊號,模型照抄進回答的拿掉(31b 實測:使用者回「嗯......」,
+        回答開頭寫了「〔表情提示〕」)。"""
+        answer = (answer or "").replace(FACE_HINT, "").strip()
         names = [m.group(1) for r in cited for m in [_SOURCE_RE.match(r)] if m]
         names += [n for f in finds for n in f["names"] + [f["pick_name"]]]
         return _restore_names(_s2tw.convert(answer), answer, [n for n in names if n])
@@ -3505,7 +3704,9 @@ def run_turn(messages: list[dict], provider, full: bool = False) -> dict:
                 tool_result_of.setdefault(earlier[-1], raw)
         strictly = strict()
         report = drug_check.check_answer(provider, ask, [passage(r) for r in reads], shown_body(content),
-                                         earlier=list(dict.fromkeys(earlier)), strict=strictly)
+                                         earlier=list(dict.fromkeys(earlier)), strict=strictly,
+                                         skip_numbers=bool(reexplaining or trace.get("bare_confusion") or confused_turn),
+                                         products=licences)
         if strictly:
             # 「說明書沒有提到咖啡」:這一輪(程式)在整份仿單找過、確實沒有的,有根據(原文裡本來就不會有這句)
             # 只放過整句都只是「沒有提到」、請使用者問醫師藥師、說不確定的(見 _beyond_not_mentioned,有數字的不放):
@@ -3522,6 +3723,11 @@ def run_turn(messages: list[dict], provider, full: bool = False) -> dict:
         for item in report["contradicted"]:
             item["source_results"] = [tool_result_of[t] for t in item.get("earlier", []) if t in tool_result_of]
         last_sentences = len(report["sentences"])
+        nonlocal last_skip_only
+        verdicts = drug_check.parse(report.get("raw") or "") or []
+        last_skip_only = (not report["error"] and len(verdicts) >= last_sentences > 0
+                          and all(v.get("verdict") == "skip" for v in verdicts)
+                          and not report["not_in_text"] and not report["recheck"])
         trace["model_calls"].append({"stage": "check", **report["call"]})
         for call in (report["recheck"] or {}).get("calls", []):
             trace["model_calls"].append({"stage": "recheck", **call})
@@ -3548,6 +3754,11 @@ def run_turn(messages: list[dict], provider, full: bool = False) -> dict:
                   + (f";前幾輪的原文分 {again['windows']} 段,有幾段沒給校對看(沒有結論的照第一次的判斷)"
                      if again["unseen"] else ""))
         bad = report["contradicted"] + report["unsupported"]
+        # 重講時語氣也要照原文(SYSTEM_PROMPT:仿單怎麼寫就怎麼說,不要加重也不要減輕):說得太肯定的句子
+        # (原文「不宜與酒精併服」,重講成「絕對不能喝酒」),附上原文提醒一次照原文的語氣改;改了還是太肯定就交出去
+        # (比原文更小心,方向不是錯的)。2026-12-11 31b 實測:重講一次比一次重(不宜 -> 不能 -> 絕對不能)
+        if reexplaining and "verify" not in nudged:
+            bad = bad + [item for item in report["overstated"] if item.get("quote") and item not in bad]
         last_bad = bad or last_bad
         return bad
 
@@ -3580,14 +3791,33 @@ def run_turn(messages: list[dict], provider, full: bool = False) -> dict:
                 # 校對說意思不對,但它抄的原文找不到:不知道原文怎麼寫,只能請它照讀到的原文重寫(數字可能本來是對的)
                 lines.append(f"\n- 你寫「{item['sentence']}」,這一句和讀到的仿單原文意思對不上,"
                              "請照仿單原文重寫這一句,數字一定要照原文")
-        return "".join(lines) + "\n" + NUDGE_VERIFY_END
+        # 重講時(使用者說聽不懂):改寫也要維持簡單的說法,只改掉對不上的地方。31b 實測 2026-12-11:照
+        # NUDGE_VERIFY_END 改寫成照抄原文(「不宜與酒精併服。酒精會增強本藥的鎮靜作用…」),開頭還寫「正確的回答如下」
+        return "".join(lines) + "\n" + NUDGE_VERIFY_END + (NUDGE_VERIFY_SIMPLE if reexplaining else "")
+
+    def unverifiable() -> dict:
+        """模型說的沒辦法查證、提醒之後又不肯再讀仿單時的固定回覆。
+        只在說沒聽懂(bare_confusion):上一個回答是程式寫的固定回覆(找不到藥、讀不到、對不上…),裡面沒有要查證的
+        仿單內容,照原樣再說一次;不然問他哪裡不清楚(REPLY_CLARIFY)。程式已經問過一次哪裡不清楚,不再問第二次
+        (以前固定回覆之後說「可以再說一次嗎」也回 REPLY_CLARIFY,他說了「都不懂」又回一次,答應的「我再說明一次」做不到,
+        第六輪審查)。"""
+        if other_unnamed:
+            return finish(REPLY_NEED_NAME, "fixed", cite=False)
+        if trace.get("bare_confusion") and not after_clarify and _fixed_reply(previous):
+            again = previous.strip()
+            return finish(again if again.startswith(REPEAT_HEAD) else REPEAT_HEAD + again, "code", verbatim=True, cite=False)
+        if trace.get("bare_confusion") and not after_clarify:
+            return finish(REPLY_CLARIFY, "fixed", cite=False)
+        return finish(REPLY_REREAD, "fixed", cite=False)
 
     def deliver(content: str) -> dict | None:
         """模型讀了仿單寫的回答、前面的檢查都過了:交給使用者之前逐句比對。
         回傳 None = 已經提醒它照原文改,迴圈要繼續。"""
         bad = mismatch(content)
         if not bad:
-            return finish(content, "model")
+            # 重講那條路(或只在說沒聽懂),校對說每一句都不是在講藥:模型只問了使用者哪裡不懂,不附出處
+            uncited = last_skip_only and (trace.get("reexplain") or trace.get("bare_confusion"))
+            return finish(content, "model", cite=not uncited)
         # 每一句都是要整句刪掉的(原文沒有的數字):刪完什麼都不剩,提醒了也只會得到「好的,已刪除」這種回覆
         # 程式自己搜過的(strict_check):模型寫回答時還沒看到原文,照樣給它一次照原文重寫的機會
         hopeless = (not strict_check
@@ -3818,6 +4048,46 @@ def run_turn(messages: list[dict], provider, full: bool = False) -> dict:
             return "read"
         return "none" if len(cited) > before_cited else ""
 
+    def code_reread_previous() -> str:
+        """使用者在回應上一個回答(聽不懂、要講簡單一點、表情提示),沒有問新的事,模型直接重講、沒有讀仿單:
+        程式照最近一次讀那個藥的那幾個呼叫再讀一次,當作這一輪讀的(_previous_reads)。使用者有點名就是點名、
+        前面讀過的那幾個藥;沒點名就是最近在講的那個。重講是讀到之前寫的,逐句比對要嚴格(strict_check)。
+        讀到內容回傳 "read",否則 ""。"""
+        nonlocal strict_check
+        # 重讀哪個藥,和程式自己搜(code_search)一樣看:看不出是哪一個、或不只一個,就不重讀(照原本的規則)。
+        # 上一句回了找不到、讀不到、請給藥名(asked_since_read)、「前面那個」「這兩個」、別人的藥,都不重讀
+        # (以前直接拿最近讀的那個藥,出處標錯藥,2026-12-11 審查)
+        targets = code_search_licences()
+        # 「我媽那個我聽不懂」:沒說藥名的家人的藥(_family_drug 認不出這種說法),不是最近在講的那個
+        if not named and _FAMILY.search(user_text or ""):
+            targets = set()
+        # 「除癲達的我懂了,它的我還是聽不懂」:說了一個藥名,又用「它」指最近的另一個藥
+        if named and _ANAPHOR.search(user_text or "") and (recent - named_licences):
+            targets = set()
+        # 「我的是300毫克的,我還是聽不懂」:沒說藥名、卻說了劑量,可能不是剛讀的那一張
+        if not named and re.search(r"\d", user_text or ""):
+            targets = set()
+        # 同一個藥名前面讀過兩張(300 毫克錠、口服懸浮液):說「除癲達那個我聽不懂」看不出是哪一張
+        if named and any(len(licences & read_before) > 1 for licences in named.values()):
+            targets = set()
+        if not targets:
+            return ""
+        # 上一輪讀了幾個藥、使用者只點名其中一個(上一輪問除癲達和驅異樂能不能一起吃,這句「除癲達那個我聽不懂」):
+        # 只重讀點名的那個的話,重講裡講另一個藥的句子會拿點名的藥比對、標它的出處。上一輪讀的要全部在 targets 裡
+        previous_all = {drug_tools._resolve_licence(args.get("licence"))
+                        for _, args in _previous_reads(messages, read_before)}
+        if previous_all - targets:
+            return ""
+        calls = [(name, args) for name, args in _previous_reads(messages, targets)
+                 if drug_tools._resolve_licence(args.get("licence")) in allowed()]
+        if not calls:
+            return ""
+        before_reads = len(reads)
+        run_tools("", [{"id": f"again{k}", "name": name, "arguments": args} for k, (name, args) in enumerate(calls)],
+                  by="程式")
+        strict_check = True
+        return "read" if len(reads) > before_reads else ""
+
     def code_search_claim() -> str:
         """回答說「仿單沒有提到」(或讀的那幾節和問的事無關),提醒之後模型還是不肯搜:程式自己搜,不直接換成固定回覆。
         實測 31b 問脈優和立普妥能不能一起吃:回答「立普妥的說明書沒有特別提到與脈優併用會有問題」,提醒之後照樣不搜;
@@ -3929,7 +4199,7 @@ def run_turn(messages: list[dict], provider, full: bool = False) -> dict:
                                   + (f"(「{extra[0]}」)" if extra else "") + " -> 改由程式回覆")
                             return finish(REPLY_SEARCHED_NONE, "code")
                     print("  提醒之後仍然沒有再讀仿單 -> 不採用它的回答,改用固定回覆")
-                    return finish(REPLY_NEED_NAME if other_unnamed else REPLY_REREAD, "fixed", cite=False)
+                    return unverifiable()
                 if kind == "found":
                     # 這個提醒要的就是「不用工具、照找到的段落重寫回答」,所以重寫的回答照一般的檢查來看。
                     # 先拿掉回提醒的話(「好的,我已經把「沒有提到」那一句刪掉了」裡的「沒有提到」不是回答)
@@ -4076,7 +4346,9 @@ def run_turn(messages: list[dict], provider, full: bool = False) -> dict:
             if trace["grounded"] and not new_drugs and not (asked_before and not named):
                 # 前面讀過仿單,使用者接著問。問的是仿單內容(或回答在講藥品內容)就要再讀;
                 # 問「剛才是什麼意思」、道謝,才可以直接回答。
-                # 道謝、問「什麼意思」:可以換句話說剛才的回答,但不能趁機多講新的藥品內容。
+                # 只在說沒聽懂(「蛤?」「還是不懂」「說簡單一點」、只有表情提示),沒有夾帶任何別的字(_bare_confusion)
+                bare = _bare_confusion(user_text, previous.split("\n\n出處:")[0])
+                trace["bare_confusion"] = bare
                 chatting = bool(_META.search(user_text)) or (bool(_THANKS.search(user_text))
                                                              and not _QUESTION.search(user_text))
                 # 其他的問題(「要吃到什麼時候」「會傷肝嗎」):回答裡有結論(可以、不會、不要)或藥品內容,就要再讀。
@@ -4090,12 +4362,40 @@ def run_turn(messages: list[dict], provider, full: bool = False) -> dict:
                         bool(_QUESTION.search(user_text) or _SPECIFIC_CUE.search(user_text))
                         and bool(_drug_talk(content, user_text) or _VERDICT.search(content)
                                  or _SPECIFIC_CUE.search(content)))
+                # 使用者只在說沒聽懂:模型回什麼都交給逐句比對(程式重讀上一輪讀那個藥的段落,嚴格比對每一句,
+                # 出處照那幾段,見 code_reread_previous)。就算看起來只是在問他哪裡不懂也一樣,不用字詞清單猜回答有沒有
+                # 講到藥(清單外的說法會漏掉,2026-12-11 第一、二輪審查);逐句比對說整段都不是在講藥(都是 skip),
+                # 就不附出處(見 deliver)。要不要先問使用者哪裡不懂、怎麼講得更簡單,是模型自己判斷的(見 SYSTEM_PROMPT);
+                # 程式只查證。上一個回答是程式寫的固定回覆、反問(沒有讀到的內容可以重講),或這句話問了仿單內容、
+                # 提到另一個藥、問能不能一起吃:照原本的規則。
+                # (第三、四輪試過把一般的陳述句也這樣查證,每一句「喔」「我懂了」都要多讀、多比對,而且一再出現標錯
+                # 出處、應答變固定回覆的回歸,已拿掉。陳述句之後模型順口多講、不比對,是原本就有的漏洞,另外處理。)
+                verify = bare and not (asks_content or other_unnamed or pieces or _fixed_reply(previous))
+                if content and verify and "reread" not in nudged and code_reread_previous() == "read":
+                    trace["reexplain"] = True
+                    reexplaining = True
+                    answer = without_self_talk(content) or content
+                    issue = problem(answer)
+                    if not issue:
+                        print("  使用者在回應上一個回答、沒有問新的事 -> 程式重讀上一輪讀過的段落,"
+                              "逐句比對模型的回答(每一句都要有根據)")
+                        done = deliver(answer)
+                        if done is None:
+                            continue
+                        return done
+                    print(f"  重講的回答沒有通過檢查({issue})-> 改用固定回覆")
+                    return finish(FALLBACK[issue], "fixed", cite=False)
+                # 只在說沒聽懂、卻沒辦法查證(上一個回答沒讀到仿單、看不出是哪個藥):模型說的一律要讀過才能交出去。
+                # 不用字詞清單猜它只是在問使用者哪裡不懂(會漏,見上面);代價是這種少見的情況可能回固定回覆。
+                # 說了沒聽懂、又夾帶上一個回答沒說過的詞(「鎮靜作用是什麼意思,我聽不懂」):是新的事,也要讀過(第四輪審查)
+                if content and confused_turn:
+                    needs_read = True
                 if needs_read:
                     if "reread" not in nudged:
                         print("  同一個藥接著問仿單裡的事,這一輪卻沒有讀 -> 提醒它再讀(只提醒一次)")
                         nudge("reread", content or NO_DRAFT)
                         continue
-                    return finish(REPLY_NEED_NAME if other_unnamed else REPLY_REREAD, "fixed", cite=False)
+                    return unverifiable()
                 # 前面幾輪「找過、沒有」的搜尋,只算最近在講的那個藥的(別的藥沒寫,不代表這個藥沒寫)
                 past = [h for h in _past_no_hits(messages) if h["licence"] in recent]
                 if _says_not_mentioned(content) and not claim_ok(past, content, scope=[{l} for l in recent]):
@@ -4190,7 +4490,8 @@ def main():
         print(trace["answer"])
         return
 
-    print("輸入問題後按 Enter。輸入「重來」清掉對話紀錄,輸入「離開」結束。")
+    print("輸入問題後按 Enter。輸入「重來」清掉對話紀錄,輸入「離開」結束。"
+          "輸入「困惑」模擬鏡頭看到使用者可能有疑惑(送出表情提示)。")
     while True:
         try:
             task = input("\n使用者:").strip()
@@ -4204,6 +4505,9 @@ def main():
             messages = new_conversation()
             print("(對話紀錄已清空)")
             continue
+        if task == "困惑":
+            task = FACE_HINT_DEFAULT
+            print(f"(送出表情提示:{task})")
         messages.append({"role": "user", "content": task})
         trace = run_turn(messages, provider, full=args.full)
         print("\n=== 回答 ===")
