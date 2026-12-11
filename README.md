@@ -1,5 +1,7 @@
 # 校系行政助理 Agent:本地端中文行政法規問答的檢索設計與量化評估
 
+> 專題後來轉向用藥諮詢,新的 repo 在 [medication-counseling-agent](https://github.com/oscarchen29-ux/medication-counseling-agent)。這裡保留校系行政助理的成果。
+
 大三專題。本地部署的校系行政問答 Agent,以國立暨南國際大學資訊工程學系為場景。
 
 「Agent」指的是:查詢關鍵字由模型自己決定、模型自己在「查文件」與「反問使用者」
